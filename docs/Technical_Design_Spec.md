@@ -1,0 +1,326 @@
+
+# CodeWalk v0 — Technical Design Specification  
+*Local Code Indexer + Voice-Guided Flow Navigator for VS Code Extension Store*
+
+**Author:** Andrei  
+**Status:** Draft (v0.1)  
+**Last Updated:** 2025-11-06  
+
+---
+
+# 1. Summary
+
+CodeWalk v0 is a VS Code extension that provides **voice-driven, guided codebase walkthroughs** using a local indexing engine and a cloud LLM. Users can ask high-level questions (e.g., *“Walk me through authentication”*) and the system will:
+
+1. Build a **local semantic & structural index** of the workspace.  
+2. Identify the symbols most relevant to the query.  
+3. Construct a **mini subgraph** representing flow across files/symbols.  
+4. Present a **step-by-step narrated walkthrough**, opening files at relevant locations.  
+5. Handle **small contextual interruptions** (e.g., *“Why this line?”*) with local code slices.  
+
+All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/STT/TTS.
+
+---
+
+# 2. Goals and Non-Goals
+
+## 2.1 Goals
+- Provide an intuitive, voice-driven interface for understanding unfamiliar codebases.
+- Fully local indexing:
+  - Code never leaves the device.
+  - Embeddings stored locally in SQLite.
+- High-quality semantic + structural search using:
+  - Embeddings (local)
+  - BM25 token search (ripgrep)
+  - Symbol/name matching
+  - Graph proximity
+- Generate guided walkthroughs:
+  - Automatically open correct files
+  - Jump to relevant lines
+  - Narrate each step via TTS
+- Support simple interruptions without losing walkthrough state.
+
+## 2.2 Non-Goals (v0)
+- Code modification or AI-assisted editing
+- Cross-project history or analytics
+- Multi-level task stack (simple single-step interruptions only)
+- Inline code highlighting or code lenses
+- Real-time index diffing or branch comparison
+- Offline LLM or TTS
+
+---
+
+# 3. System Architecture
+
+```
+VS Code Extension
+ ├── Webview UI
+ │     ├── ASCII Orb (state indicator)
+ │     ├── Mic toggle
+ │     ├── Next button
+ │     └── Restart button
+ ├── Extension Host
+ │     ├── File navigation (open, reveal range)
+ │     ├── IPC to Brain Process
+ │     └── STT/TTS streaming glue
+ └── Brain Process (Node)
+       ├── File Indexer (ts-morph + tree-sitter)
+       ├── Ripgrep integration
+       ├── Local Embedding Engine (llama.cpp / bge-small)
+       ├── SQLite Vector Index (sqlite-vec)
+       ├── Retrieval & Re-ranking (f1–f4)
+       ├── Mini Subgraph Builder
+       └── LLM Summarizer (GPT-5-mini)
+```
+
+Communication: JSON-RPC over stdio or lightweight IPC.
+
+---
+
+# 4. Indexing Pipeline
+
+## 4.1 Trigger Conditions
+- On workspace open  
+- On file change (debounced)  
+- Manual “reindex” command (future)
+
+## 4.2 Parsing
+### TS/JS  
+Using `ts-morph`:
+- Extract:
+  - Symbols (functions, classes, methods)
+  - Calls between symbols
+  - Imports (symbol-level)
+- Build `relations` table.
+
+### Other Languages  
+Using `tree-sitter`:
+- Functions/methods  
+- Classes  
+- Imports  
+- No call graph (for v0)
+
+## 4.3 Chunking
+- One chunk per symbol.  
+- Use AST boundaries (start/end lines).
+
+## 4.4 Embedding Generation
+- Local embedding model:
+  - `bge-small-en-v1.5` or similar (~100–200MB)
+- Store embeddings in SQLite using `sqlite-vec`.
+
+## 4.5 Storage
+Location:
+
+```
+<workspace>/.codewalk/index.sqlite
+```
+
+Schema includes:
+- `files`
+- `symbols`
+- `relations`
+- `chunks`
+- `embeddings`
+
+---
+
+# 5. Query Processing and Retrieval
+
+Given a natural-language query (text or voice):
+
+1. **Vector retrieval (f1)**  
+   - Embed query locally  
+   - KNN in sqlite-vec  
+
+2. **Token search (f2)**  
+   - `ripgrep` for keywords  
+
+3. **Symbol/filename matching (f3)**  
+   - Weighted exact/partial match  
+
+4. **Graph proximity (f4)**  
+   - Based on current focus file/symbol (optional)
+
+## 5.1 Scoring Function
+
+```
+S = 0.45*f1 + 0.30*f2 + 0.20*f3 + 0.05*f4
+```
+
+Top 3–5 symbols → **seed nodes**.
+
+---
+
+# 6. Mini Subgraph Generator
+
+From seeds:
+
+1. Expand 1–2 hops along:
+   - `imports`  
+   - `calls`  
+   - reverse calls  
+
+2. Prune to <=12 nodes:
+   - Remove giant files  
+   - Remove low-scoring outliers  
+   - Avoid irrelevant edges  
+
+3. Order nodes:
+   - Dependencies → seed → dependents  
+
+4. Output a linear list of walkthrough steps:
+   ```
+   [
+     { file, symbol, start_line, end_line },
+     ...
+   ]
+   ```
+
+---
+
+# 7. Walkthrough Engine
+
+## 7.1 Execution Loop
+
+1. User hits **Next**  
+2. Brain selects next step  
+3. Extension:
+   - Opens file  
+   - Reveals start_line  
+4. Brain generates summary via LLM  
+5. TTS narrates  
+6. Loop until out of steps → `FINISHED` state
+
+## 7.2 Summary Generation
+- Chunk-only context  
+- Neighbor symbol signatures  
+- Instruction prompt:  
+  - Purpose  
+  - Inputs/outputs  
+  - How it fits in flow  
+- Cached by chunk hash  
+
+## 7.3 Side Questions
+- Extract 20–40 line local window  
+- LLM produces answer  
+- Answer spoken  
+- Automatically return to main walkthrough  
+- No stack in v0
+
+---
+
+# 8. Voice Support
+
+## 8.1 STT
+- Webview mic → audio chunks  
+- Extension → ElevenLabs STT  
+- Returns text prompt for Brain  
+
+## 8.2 TTS
+- ElevenLabs  
+- Streams narration  
+- Orb in “speaking” state
+
+---
+
+# 9. VS Code Integration
+
+## 9.1 Webview Panel
+Minimal UI:
+- Orb  
+- Mic  
+- Next  
+- Restart  
+- Log  
+
+## 9.2 Commands
+- `codewalk.openPanel`
+
+Messages:
+- `query.flow`
+- `trace.next`
+- `trace.restart`
+- `mic.audioChunk`
+
+## 9.3 Editor Control
+- Open file → `openTextDocument`  
+- Focus file → `showTextDocument`  
+- Jump to line → `revealRange`
+
+---
+
+# 10. UI State Machine
+
+```
+HOME_IDLE → (query) → BUILDING_TRACE
+BUILDING_TRACE → (trace.ready) → WALKING
+WALKING → (final step) → FINISHED
+WALKING/FINISHED → (restart) → HOME_IDLE
+```
+
+- Mic: always visible  
+- Next: WALKING only  
+- Restart: WALKING + FINISHED only  
+
+---
+
+# 11. Privacy Considerations
+
+- Embeddings remain local  
+- Code never leaves machine  
+- Only minimal necessary slices sent to LLM  
+- No file path exposure unless required  
+
+---
+
+# 12. Performance Considerations
+
+- Incremental index updates  
+- Summary caching  
+- Trace graph limited to <=12 nodes  
+- Ripgrep used only to generate candidate chunks  
+
+---
+
+# 13. Risks and Mitigations
+
+| Risk | Mitigation |
+|------|------------|
+| Large repos slow to index | Incremental updates + per-symbol chunking |
+| Missing call graph in non-TS | Acceptable in v0 |
+| LLM hallucination in summaries | Use strict structured prompt |
+| UI feature creep | Strict v0 UI scope |
+
+---
+
+# 14. Out of Scope (Future Work)
+
+- Task stack for nested questions  
+- Inline annotations  
+- Flow graphs / diagramming  
+- Walk history  
+- Cross-branch comparisons  
+- Full multi-language callgraphs  
+
+---
+
+# 15. Launch Criteria
+
+✅ Local index functional  
+✅ Hybrid retrieval (f1–f4)  
+✅ Trace generation on realistic repos  
+✅ Stepwise narration via TTS  
+✅ Side Q&A returns to flow  
+✅ UI stable with simple state machine  
+✅ No source code leaves local environment  
+
+---
+
+# 16. Conclusion
+
+CodeWalk v0 introduces a new way to understand codebases: **voice-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
+It balances privacy, speed, and clarity, while laying a foundation for richer features in future versions.
+
+---
+
