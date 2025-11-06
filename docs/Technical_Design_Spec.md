@@ -18,7 +18,7 @@ Traverse v0 is a VS Code extension that provides **voice-driven, guided codebase
 4. Present a **step-by-step narrated walkthrough**, opening files at relevant locations.  
 5. Handle **small contextual interruptions** (e.g., *“Why this line?”*) with local code slices.  
 
-All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/STT/TTS.
+All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/STT/TTS (or OpenAI Realtime API if chosen).
 
 ---
 
@@ -46,7 +46,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 - Multi-level task stack (simple single-step interruptions only)
 - Inline code highlighting or code lenses
 - Real-time index diffing or branch comparison
-- Offline LLM or TTS
+- Offline LLM or TTS (considering OpenAI Realtime API which provides unified STT/TTS)
 
 ---
 
@@ -62,7 +62,7 @@ VS Code Extension
  ├── Extension Host
  │     ├── File navigation (open, reveal range)
  │     ├── IPC to Brain Process
- │     └── STT/TTS streaming glue
+ │     └── STT/TTS streaming glue (or OpenAI Realtime WebSocket)
  └── Brain Process (Node)
        ├── File Indexer (ts-morph + tree-sitter)
        ├── Ripgrep integration
@@ -212,15 +212,38 @@ From seeds:
 
 # 8. Voice Support
 
-## 8.1 STT
+## 8.1 Option A: Separate STT/TTS (Current Plan)
+### STT
 - Webview mic → audio chunks  
 - Extension → ElevenLabs STT  
 - Returns text prompt for Brain  
 
-## 8.2 TTS
+### TTS
 - ElevenLabs  
 - Streams narration  
-- Orb in “speaking” state
+- Orb in "speaking" state
+
+## 8.2 Option B: OpenAI Realtime API (Alternative)
+**Consideration:** OpenAI's Realtime API provides unified STT + TTS via WebSocket:
+- **Benefits:**
+  - Single API for both speech input and output
+  - Low-latency bidirectional streaming
+  - Natural interruption handling (user can interrupt TTS)
+  - WebSocket-based, suitable for real-time conversations
+  - Potentially simpler integration than separate services
+- **Trade-offs:**
+  - Vendor lock-in to OpenAI (vs. separate STT/TTS providers)
+  - May have different pricing model
+  - Requires WebSocket connection management
+  - May need different audio format handling
+- **Integration approach:**
+  - Webview mic → Extension → OpenAI Realtime WebSocket
+  - Stream audio chunks bidirectionally
+  - Receive transcribed text for Brain queries
+  - Stream TTS audio back to webview
+  - Handle interruptions naturally via API's built-in support
+
+**Decision:** Evaluate based on latency requirements, cost, and integration complexity. Option B may simplify architecture but reduces provider flexibility.
 
 ---
 
@@ -291,6 +314,7 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 | Missing call graph in non-TS | Acceptable in v0 |
 | LLM hallucination in summaries | Use strict structured prompt |
 | UI feature creep | Strict v0 UI scope |
+| Voice API vendor lock-in | Evaluate OpenAI Realtime vs. separate STT/TTS providers; abstract voice interface for future flexibility |
 
 ---
 
