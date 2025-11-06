@@ -33,10 +33,23 @@
     "lint": "eslint src",
     "test": "vscode-test"
   },
+  "dependencies": {
+    "ts-morph": "^24.0.0",
+    "tree-sitter": "^0.21.0",
+    "tree-sitter-typescript": "^0.21.0",
+    "@vscode/ripgrep": "^1.16.0",
+    "better-sqlite3": "^11.7.0",
+    "@xenova/transformers": "^2.17.2",
+    "openai": "^4.70.0",
+    "@elevenlabs/elevenlabs-js": "^2.22.0",
+    "vscode-jsonrpc": "^8.2.0",
+    "dotenv": "^16.4.5"
+  },
   "devDependencies": {
     "@types/vscode": "^1.105.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",
+    "@types/better-sqlite3": "^7.6.11",
     "@typescript-eslint/eslint-plugin": "^8.45.0",
     "@typescript-eslint/parser": "^8.45.0",
     "eslint": "^9.36.0",
