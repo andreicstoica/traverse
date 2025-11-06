@@ -1,12 +1,12 @@
 
-# CodeWalk v0 — Local Index + Voice-Guided Codebase Navigator
+# Traverse v0 — Local Index + Voice-Guided Codebase Navigator
 _A VS Code extension with local indexing and cloud LLM/STT/TTS, designed to help you deeply understand unfamiliar codebases through interactive, narrated walkthroughs._
 
 ---
 
 # 1. Overview
 
-CodeWalk v0 aims to provide a **local-first**, **high-signal**, and **easy-to-use** assistant for exploring new codebases.  
+Traverse v0 aims to provide a **local-first**, **high-signal**, and **easy-to-use** assistant for exploring new codebases.  
 The goal is not to rewrite Cursor or AMP, but to build a **personal walk-through tool** that:
 
 ✅ Understands your full codebase structure locally  
@@ -56,7 +56,7 @@ VS Code Extension
 Stored under:
 
 ```
-.yourproject/.codewalk/index.sqlite
+.yourproject/.traverse/index.sqlite
 ```
 
 SQLite tables:
@@ -195,7 +195,7 @@ Choose the **top 3–5 highest S symbols** to start the trace.
 
 # 7. Mini Subgraph Builder
 
-This is the heart of CodeWalk.
+This is the heart of Traverse.
 
 ### 7.1 Expand seeds
 
@@ -350,7 +350,7 @@ WALKING/FINISHED → (Restart) → HOME_IDLE
 
 ### 12.2 Commands
 
-- `codewalk.openPanel`  
+- `traverse.openPanel`  
 - Webview → Extension messages:
   - `trace.next`
   - `trace.restart`

@@ -1,5 +1,5 @@
 
-# CodeWalk v0 — Technical Design Specification  
+# Traverse v0 — Technical Design Specification  
 *Local Code Indexer + Voice-Guided Flow Navigator for VS Code Extension Store*
 
 **Author:** Andrei  
@@ -10,7 +10,7 @@
 
 # 1. Summary
 
-CodeWalk v0 is a VS Code extension that provides **voice-driven, guided codebase walkthroughs** using a local indexing engine and a cloud LLM. Users can ask high-level questions (e.g., *“Walk me through authentication”*) and the system will:
+Traverse v0 is a VS Code extension that provides **voice-driven, guided codebase walkthroughs** using a local indexing engine and a cloud LLM. Users can ask high-level questions (e.g., *“Walk me through authentication”*) and the system will:
 
 1. Build a **local semantic & structural index** of the workspace.  
 2. Identify the symbols most relevant to the query.  
@@ -113,7 +113,7 @@ Using `tree-sitter`:
 Location:
 
 ```
-<workspace>/.codewalk/index.sqlite
+<workspace>/.traverse/index.sqlite
 ```
 
 Schema includes:
@@ -235,7 +235,7 @@ Minimal UI:
 - Log  
 
 ## 9.2 Commands
-- `codewalk.openPanel`
+- `traverse.openPanel`
 
 Messages:
 - `query.flow`
@@ -319,7 +319,7 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 
 # 16. Conclusion
 
-CodeWalk v0 introduces a new way to understand codebases: **voice-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
+Traverse v0 introduces a new way to understand codebases: **voice-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
 It balances privacy, speed, and clarity, while laying a foundation for richer features in future versions.
 
 ---
