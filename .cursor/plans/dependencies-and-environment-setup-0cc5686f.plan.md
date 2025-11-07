@@ -3,99 +3,79 @@
 
 ## Overview
 
-Set up all required dependencies for Traverse v0 based on MVP_Plan.md and Technical_Design_Spec.md. This includes parsing tools, local embeddings, vector storage, cloud LLM/STT/TTS services, and environment configuration.
+Align Traverse v0 dependency and environment setup with the latest MVP plan, SQLite vector notes, and technical spec. Cover local indexing, embeddings, voice streaming, and cloud integration requirements end to end.
 
 ## Dependencies to Install
 
-### Core Runtime Dependencies
+### Runtime Packages (Node / Extension Host)
 
-**Parsing & AST:**
+- `ts-morph` — TS/JS AST extraction for symbols, exports, call graph.
+- `tree-sitter` plus grammars (`tree-sitter-typescript`, `@tree-sitter/typescript`, `tree-sitter-python`, `tree-sitter-rust`, etc.) for multi-language symbol parsing.
+- `better-sqlite3` — primary SQLite driver for the index.
+- `sqlite-vec` extension **or** npm fallback `sqlite-vss`; load dynamically at startup.
+- `ws` (or the `elevenlabs` SDK, which bundles a client) — real-time audio bridge to ElevenLabs/OpenAI Realtime APIs.
+- `elevenlabs` — official JS SDK for STT/TTS streaming; keep credentials host-side.
+- `openai` — summaries + optional Realtime voice; abstract provider selection.
+- `@xenova/transformers` + `onnxruntime-node` — fully local embedding pipeline.
+- `vscode-jsonrpc` (and optionally `vscode-languageserver-protocol`) — IPC between extension host and brain process.
+- `dotenv` — load `.env` in the brain process before initializing services.
+- `@vscode/ripgrep` **or** invoke the system `ripgrep` binary for BM25 candidate generation.
 
-- `ts-morph` - TypeScript/JavaScript AST parsing with full symbol extraction
-- `tree-sitter` + language grammars (`tree-sitter-typescript`, `tree-sitter-python`, `tree-sitter-rust`, etc.) - Multi-language parsing
-- `@tree-sitter/typescript` - TypeScript grammar for tree-sitter
+### Development / Type Packages
 
-**Search:**
+- `@types/ws` — WS typings if using raw `ws` package.
+- Existing toolchain (TypeScript, ESLint, esbuild, VS Code types) already configured.
 
-- `@vscode/ripgrep` - VS Code's ripgrep wrapper (or `ripgrep-js` as alternative)
+### External Binaries & OS Prereqs
 
-**Vector Database:**
-
-- `sqlite-vec` - SQLite vector extension for embeddings storage
-- `better-sqlite3` - SQLite driver (required by sqlite-vec)
-
-**Local Embeddings:**
-
-- `@xenova/transformers` - Run local embedding models (bge-small-en-v1.5, nomic-embed-text-1.5, etc.)
-- Alternative: `@huggingface/transformers` or `llama.cpp` bindings
-
-**Cloud Services (API Clients):**
-
-- `openai` - OpenAI API client for GPT-5-mini (or `@anthropic-ai/sdk` if using Claude)
-- `elevenlabs` - ElevenLabs SDK for STT and TTS
-
-**IPC & Communication:**
-
-- `vscode-jsonrpc` - JSON-RPC protocol for Brain ↔ Extension communication
-- `vscode-languageserver-protocol` - Protocol types (optional, if using LSP-style)
-
-**Utilities:**
-
-- `crypto` - Node built-in (for hashing chunks)
-- `path` - Node built-in (for file paths)
-- `fs/promises` - Node built-in (for file I/O)
-
-### Development Dependencies (already present)
-
-- TypeScript, ESLint, esbuild - Already configured
-- VS Code types - Already configured
+- Install `ripgrep` (`brew install ripgrep` on macOS) when opting for the system binary.
+- Download platform-specific `sqlite-vec` (`.dylib` on macOS) if not using `sqlite-vss`; ensure it’s reachable at runtime.
 
 ## Environment Variables (.env)
 
-Create `.env` file in project root with:
+Create `.env` at project root and mirror `.env.example` without secrets. Key values:
 
 ```
-# OpenAI API (for GPT-5-mini summaries and Q&A)
-OPENAI_API_KEY=sk-...
+OPENAI_API_KEY=...
+OPENAI_MODEL=gpt-5-mini
 
-# ElevenLabs API (for STT and TTS)
 ELEVENLABS_API_KEY=...
+ELEVENLABS_MODEL=eleven_multilingual_v3
+ELEVENLABS_VOICE_ID=21m00Tcm4TlvDq8ikWAM
+# Optional real-time agent/session support
+ELEVENLABS_AGENT_ID=...
 
-# Optional: Model selection
-OPENAI_MODEL=gpt-4o-mini
-ELEVENLABS_VOICE_ID=21m00Tcm4TlvDq8ikWAM  # Default voice
-ELEVENLABS_MODEL_ID=eleven_multilingual_v2
-
-# Optional: Local embedding model selection
 EMBEDDING_MODEL=Xenova/bge-small-en-v1.5
-# Alternatives: nomic-ai/nomic-embed-text-v1.5, intfloat/e5-small-v2
+# Alternative locals: nomic-ai/nomic-embed-text-v1.5, intfloat/e5-small-v2, etc.
 
-# Optional: Index location override (defaults to .traverse/index.sqlite)
 TRAVERSE_INDEX_PATH=.traverse/index.sqlite
 ```
 
-## Files to Create/Modify
+Expose the same vars in `src/brain/.env.d.ts` for type safety. Keep `.env` out of version control via `.gitignore`.
 
-1. **package.json** - Add all runtime dependencies
-2. **.env** - Create new file with API keys (add to .gitignore)
-3. **.env.example** - Create template without keys
-4. **.gitignore** - Add `.env` and `.traverse/` directory
-5. **src/brain/.env.d.ts** - TypeScript definitions for env vars (optional but recommended)
+## Files to Create / Update
 
-## Notes
+1. `package.json` — add runtime + dev dependencies above.
+2. `.env` and `.env.example` — real secrets vs template placeholders.
+3. `.gitignore` — ensure `.env`, `.env.*`, and `.traverse/` (index directory) are ignored.
+4. `src/brain/.env.d.ts` — declare env variable typings consumed in the brain process.
+5. Any bootstrap scripts that open SQLite must load `sqlite-vec`/`sqlite-vss` and set pragmas (`journal_mode=WAL`).
 
-- **sqlite-vec**: May require native compilation. Consider `@sqlite.org/sqlite-wasm` as fallback for web contexts, but for Node.js `better-sqlite3` + `sqlite-vec` is preferred.
-- **Local embeddings**: `@xenova/transformers` runs in Node.js without Python. Models download on first use (~100-200MB).
-- **ripgrep**: `@vscode/ripgrep` bundles ripgrep binary. Alternative: `ripgrep-js` (pure JS, slower).
-- **GPT-5-mini**: Docs mention GPT-5-mini but this doesn't exist yet. Use `gpt-4o-mini` or `gpt-4-turbo` as fallback.
-- **Environment loading**: Use `dotenv` package to load .env in Node.js processes (Brain process).
+## Notes & Implementation Guidance
+
+- **Vector storage:** Prefer `better-sqlite3` + dynamically loaded `sqlite-vec`. If build friction arises, switch to `sqlite-vss` (npm) while keeping the same schema shape. Match embedding dimension (e.g., 384 for MiniLM/bge-small).
+- **Embeddings:** `@xenova/transformers` + `onnxruntime-node` pulls models locally; first run downloads ~100–200 MB. Cache embeddings keyed by chunk hash (`text_hash`).
+- **Search:** Use `ripgrep` for BM25-like token hits; if bundling is preferred, ship `@vscode/ripgrep`, otherwise rely on system `rg` and document the requirement.
+- **Voice pipeline:** Keep API keys in the extension host. The `ws` client streams mic audio to ElevenLabs Realtime; OpenAI Realtime API is a viable alternative—abstract the transport so either provider can plug in.
+- **Environment loading:** Call `dotenv.config()` before initializing the brain process so database paths, keys, and model choices resolve reliably.
+- **Fallback planning:** Recognize references to "GPT-5-mini" are forward-looking; default to `gpt-4o-mini`/`gpt-4-turbo` until newer models ship.
 
 ## Implementation Order
 
-1. Install dependencies via `pnpm install`
-2. Create `.env` and `.env.example` files
-3. Update `.gitignore` to include `.env` and `.traverse/`
-4. Add `dotenv` for env loading in Brain process
-5. Create TypeScript env type definitions (`src/brain/.env.d.ts`)
-6. Implement chunking logic with AST-aware symbol boundaries and large-symbol splitting
-7. Set up `vscode-jsonrpc` client/server for Brain ↔ Extension communication
+1. Install Node dependencies via `pnpm add ts-morph better-sqlite3 ws elevenlabs openai @xenova/transformers onnxruntime-node dotenv vscode-jsonrpc` and any required grammars; add `@types/ws` as dev dependency.
+2. Acquire `sqlite-vec` binary or decide on `sqlite-vss`, then script database initialization to load the chosen extension and set up tables (`files`, `symbols`, `relations`, `chunks`, `embeddings`).
+3. Ensure `ripgrep` availability—either add `@vscode/ripgrep` or document installing the system binary.
+4. Author `.env` / `.env.example`, update `.gitignore`, and type definitions in `src/brain/.env.d.ts` before consuming env vars.
+5. Wire `dotenv` loading, database setup, and embedding pipeline bootstrapping in the brain process (lazy-load embedder, enforce vector dims).
+6. Integrate the voice streaming client (`elevenlabs`/`ws`), ensuring audio frames stay in extension host and never reach the webview directly without gating.
+7. Finalize IPC wiring with `vscode-jsonrpc`, then proceed to higher-level features (chunking, graph building) once dependencies and env scaffolding are stable.

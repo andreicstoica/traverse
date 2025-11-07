@@ -20,6 +20,11 @@ Traverse v0 is a VS Code extension that provides **voice-driven, guided codebase
 
 All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/STT/TTS (or OpenAI Realtime API if chosen).
 
+## 1.1 Current Implementation Snapshot (Nov 2025)
+- **Refactor complete:** Code now mirrors the spec layers — `src/client` (extension host + orb webview), `src/conversation` (manager that owns SQLite + retrieval orchestration), `src/codebase` (indexing, embeddings, retrieval, storage), and `src/tools` (voice + summarization utilities).
+- **Working pieces:** Workspace indexing, chunk/embedding persistence, and hybrid retrieval scaffolding all execute via the `traverse.helloWorld` command; orb webview panel renders so UI plumbing work can begin.
+- **Blocking for v0:** Brain process still runs inline (JSON-RPC boundary not implemented yet), so indexing/retrieval can stall the UI; we must split it into a dedicated worker before release. f1 vector search also remains stubbed until sqlite-vss queries are wired, and the mini subgraph + walkthrough planner + voice streaming still need to be built.
+
 ---
 
 # 2. Goals and Non-Goals
@@ -73,7 +78,21 @@ VS Code Extension
        └── LLM Summarizer (GPT-5-mini)
 ```
 
-Communication: JSON-RPC over stdio or lightweight IPC.
+Communication: **JSON-RPC over stdio (v0 requirement)** between the Extension Host and the Brain Process so that all heavy work happens out-of-process.
+
+_Status:_ Today the “Brain” code still executes inline via the `ConversationManager`, but v0 requires that we host it in a separate Node worker accessed only through the JSON-RPC boundary to keep the UI responsive.
+
+### 3.1 IPC Contract (Initial Surface)
+
+| Method | Direction | Purpose |
+| --- | --- | --- |
+| `traverse/indexWorkspace` | Host → Brain | Start or refresh the workspace index; Brain replies when complete and can stream progress events. |
+| `traverse/retrieve` | Host → Brain | Embed the user query, run f1–f4, and return ranked symbol IDs + scores. |
+| `traverse/planTrace` | Host → Brain | Build the mini subgraph + ordered walkthrough steps given the latest retrieval context. |
+| `traverse/answerFollowup` | Host → Brain | Answer side questions using local slices while preserving the main walkthrough state. |
+| `event/*` | Brain → Host | Push status updates (`index.progress`, `trace.state`, `tts.ready`) so the UI/orb can react without polling. |
+
+Payloads are JSON objects and the processes communicate over stdio the same way VS Code’s Language Server Protocol works, keeping the transport simple while allowing the Brain process to be restarted independently if it crashes.
 
 ---
 
@@ -149,6 +168,8 @@ S = 0.45*f1 + 0.30*f2 + 0.20*f3 + 0.05*f4
 ```
 
 Top 3–5 symbols → **seed nodes**.
+
+_Status:_ f2/f3 are active today; f1 awaits sqlite-vss query glue and f4 depends on the upcoming relations graph builder.
 
 ---
 
@@ -367,4 +388,3 @@ Traverse v0 introduces a new way to understand codebases: **voice-driven, narrat
 It balances privacy, speed, and clarity, while laying a foundation for richer features in future versions.
 
 ---
-
