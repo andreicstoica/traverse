@@ -37,7 +37,7 @@ export async function summarizeChunk(
     }
 
     // Generate summary
-    const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+    const model = process.env.OPENAI_MODEL || 'gpt-5-mini';
     const neighborContext = neighborSymbols.length > 0
         ? `\n\nNeighboring symbols: ${neighborSymbols.join(', ')}`
         : '';

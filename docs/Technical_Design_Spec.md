@@ -63,11 +63,12 @@ VS Code Extension
  │     ├── ASCII Orb (state indicator)
  │     ├── Mic toggle
  │     ├── Next button
- │     └── Restart button
+ │     ├── Restart button
+ │     └── ElevenLabs Agent session (mic/STT/TTS + client tools)
  ├── Extension Host
  │     ├── File navigation (open, reveal range)
- │     ├── IPC to Brain Process
- │     └── STT/TTS streaming glue (or OpenAI Realtime WebSocket)
+ │     ├── Agent tool handlers (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`)
+ │     └── IPC to Brain Process
  └── Brain Process (Node)
        ├── File Indexer (ts-morph + tree-sitter)
        ├── Ripgrep integration
@@ -210,7 +211,7 @@ From seeds:
    - Opens file  
    - Reveals start_line  
 4. Brain generates summary via LLM  
-5. TTS narrates  
+5. ElevenLabs Agent narrates the summary via the active conversation session  
 6. Loop until out of steps → `FINISHED` state
 
 ## 7.2 Summary Generation
@@ -225,25 +226,55 @@ From seeds:
 ## 7.3 Side Questions
 - Extract 20–40 line local window  
 - LLM produces answer  
-- Answer spoken  
+- ElevenLabs Agent narrates the answer  
 - Automatically return to main walkthrough  
 - No stack in v0
+
+## 7.4 Live Walkthrough Runtime (Webview ↔ Host ↔ Brain)
+
+1. **User intent** – The ElevenLabs Agent running in the webview listens for the user. When it hears a request (“Walk me through authentication”), it calls the `generateTraverse` client tool.
+2. **Host bridge** – The tool handler in the VS Code extension host validates the payload and forwards a JSON-RPC request to the Brain (`planTrace`).
+3. **Brain processing** – The Brain runs retrieval, builds the trace, and streams `trace.ready` + `trace.step` events back over stdio.
+4. **Fan-out** – The host fans these events to:
+   - Webview UI (orb state, buttons, log)
+   - ElevenLabs Agent (textual summaries for narration)
+5. **Advancing steps** – `nextStep` can come from:
+   - Webview button (host emits `nextStep`)
+   - ElevenLabs Agent tool call when the user says “next”
+6. **File actions** – On each step, the host opens the file/line locally while also posting the Brain’s summary text back to the Agent so it can narrate.
+7. **Interruptions** – If the user asks a side question, the Agent calls `answerFollowup`. The host issues the Brain RPC, plays the reply, then resumes the prior step index.
+8. **Restart/Recovery** – Triggering `generateTraverse` again (via Restart button or voice) cancels the active trace, clears UI state, and re-enters step 1. If the Brain crashes, the host respawns it and replays pending requests.
+
+### 7.5 Client Tool Definitions
+
+- `generateTraverse` — Re-run indexing/embeddings when necessary, request a new trace from the Brain, and return the ordered stack of steps so the Agent can start narrating.
+- `openFile` — Open the requested file in VS Code to keep the editor aligned with narration.
+- `findSymbol` — Reveal a specific symbol/line span inside the active editor (moves cursor/selection).
+- `nextStep` — Advance to the next node in the current traversal stack (button or voice driven).
+- `answerFollowup` — Insert a temporary node that answers the side question, announce it, then resume the prior traversal pointer.
+- `logStep` — Append a structured entry to the scrollable log describing the current action/result/tool call.
 
 ---
 
 # 8. Voice Support
 
-## 8.1 Option A: ElevenLabs Realtime (Chosen for v0)
-- Webview mic → audio chunks  
-- Extension Host opens ElevenLabs Realtime WebSocket (Node `ws` or `elevenlabs` SDK)  
-- Bidirectional stream: mic frames → WS, TTS frames ← WS  
-- Host relays TTS audio to webview for playback  
-- First final transcript initializes the walkthrough question  
-- Subsequent utterances during WALKING are treated as side questions (queued one-level deep)
+## 8.1 ElevenLabs Agents + Client Tools (Chosen for v0)
+- Webview uses the ElevenLabs JS SDK to start a **Conversation** session with the configured Agent; ElevenLabs owns mic capture, STT, and TTS playback entirely in the client sandbox.
+- The Agent triggers **client tools** (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`) whenever it needs the VS Code host to take action.
+- Client tool handlers run inside the host/webview bundle where API keys already live; handlers can:
+  - Call the Brain process over JSON-RPC (`planTrace`, `nextStep`, `answerFollowup`)
+  - Manipulate VS Code (`openTextDocument`, `showTextDocument`)
+  - Update the orb state/log in the webview
+- Narration pipeline:
+  1. Brain returns a textual summary.
+  2. Host posts the text back into the ElevenLabs conversation session.
+  3. The Agent speaks it immediately, manages barge-in, and can call `nextStep` when the user says “next”.
+- Side questions map to the Agent calling `answerFollowup`; once the Brain responds, the host sends the reply text to the Agent for narration and resumes the main trace pointer.
 
-Packages:
-- `elevenlabs` (official JS SDK) or raw `ws` client
-- Keep API key in host; never in webview
+Packages / config:
+- `elevenlabs` JS SDK (browser flavor) bundled in the webview
+- Agent definition (dashboard) with client tools enabled; keep tool names/parameters in sync with code
+- API key + Agent ID stored in the host, injected to the webview via VS Code messaging (never hardcode)
 
 ## 8.2 Option B: OpenAI Realtime API (Alternative)
 **Consideration:** OpenAI's Realtime API provides unified STT + TTS via WebSocket:
@@ -282,11 +313,13 @@ Minimal UI:
 ## 9.2 Commands
 - `traverse.openPanel`
 
-Messages:
-- `query.flow`
-- `trace.next`
-- `trace.restart`
-- `mic.audioChunk`
+Messages (implemented as ElevenLabs client tools + UI events):
+- `generateTraverse` — start or restart a walkthrough (re-index + rebuild trace)
+- `openFile` — open a file in VS Code
+- `findSymbol` — navigate to a symbol/line range inside the editor
+- `nextStep` — advance to the next node in the traversal stack
+- `answerFollowup` — insert a transient step that answers a side question, then resume
+- `logStep` — append a structured log entry so the walk is reviewable
 
 ## 9.3 Editor Control
 - Open file → `openTextDocument`  
