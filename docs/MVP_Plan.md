@@ -30,6 +30,7 @@ VS Code Extension
  │     └── Audio + commands → Extension Host
  ├── Extension Host (TypeScript)
  │     ├── Editor control (open, reveal line)
+ │     ├── Voice bridge (ElevenLabs Realtime WebSocket)
  │     └── IPC with Brain Process (JSON-RPC / stdio)
  └── Brain Process (Node)
        ├── Indexer (ts-morph, tree-sitter)
@@ -38,8 +39,7 @@ VS Code Extension
        ├── SQLite vector DB
        ├── Retrieval + re-ranking
        ├── Mini subgraph builder
-       ├── Summarization (cloud LLM)
-       └── TTS/STT handlers (cloud)
+       └── Summarization (cloud LLM)
 ```
 
 **Design principles**
@@ -117,6 +117,53 @@ vec BLOB
 
 ---
 
+# 3.5 Required Packages and Installation (v0)
+
+Install Node/VSC-friendly libs (no React Native):
+
+```bash
+# Core
+pnpm add ts-morph better-sqlite3 ws
+
+# Vector search (pick one)
+pnpm add sqlite-vss               # simple npm vector ext
+# or plan to load sqlite-vec as a native extension at runtime (see SQLITE_VEC_SETUP.md)
+
+# ElevenLabs (Realtime + REST)
+pnpm add elevenlabs               # official JS SDK (Node/browser)
+pnpm add -D @types/ws             # types for ws if needed
+
+# Retrieval helpers
+brew install ripgrep              # external binary for token search
+
+# Local embeddings (Node-only options)
+pnpm add @xenova/transformers onnxruntime-node    # Transformers.js + ONNX backend
+```
+
+Environment variables (development):
+
+```
+ELEVENLABS_API_KEY=...
+ELEVENLABS_MODEL=eleven_multilingual_v2   # or desired voice/model
+# If using Agents: ELEVENLABS_AGENT_ID=...
+OPENAI_API_KEY=...                        # for summaries (gpt-4o-mini or similar)
+```
+
+Audio transport:
+- Webview captures mic → posts raw/encoded frames to extension host
+- Extension host opens ElevenLabs realtime WS and forwards frames
+- Host receives TTS audio frames → posts back to webview for playback
+
+Agent setup (optional):
+- Create an Agent in the ElevenLabs dashboard (recommended) and store `ELEVENLABS_AGENT_ID`
+- Alternatively, create a realtime session via API and use the returned WS URL per session
+
+Notes:
+- Do NOT use `@elevenlabs/react-native` in a VS Code extension.
+- Keep API keys in the extension host; never expose to webview.
+
+---
+
 # 4. Parsing Tools
 
 ### 4.1 TS/JS (full fidelity)
@@ -152,6 +199,8 @@ Use lightweight, local embedding models such as:
 - or a code-specific ~150–300MB model
 
 Embeddings are computed locally, stored locally, never leave the system.
+
+v0 requirement: embeddings must be enabled and integrated into retrieval. Use Transformers.js with `onnxruntime-node` for a portable Node setup, or a local `llama.cpp` embedding server if preferred.
 
 ---
 
@@ -257,7 +306,7 @@ Summaries saved by `text_hash` to avoid recomputation.
 
 ### Speech
 
-Summary is spoken using ElevenLabs TTS.
+Summary is spoken using ElevenLabs TTS (realtime stream via WS).
 
 ---
 
@@ -284,6 +333,16 @@ Summary is spoken using ElevenLabs TTS.
    - UI displays + TTS plays the blurb
 6. Continue until steps exhausted  
 7. UI switches to **FINISHED**
+
+---
+
+# 9.1 Setup Checklist (v0)
+
+- ElevenLabs realtime WS working end-to-end (mic → WS → TTS playback)
+- Local embeddings computed and persisted to SQLite
+- `ripgrep` available on PATH and wired for token candidate gen
+- Hybrid scoring f1–f4 active in planning
+- Next/Restart buttons and voice commands both functional
 
 ---
 

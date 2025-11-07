@@ -212,16 +212,17 @@ From seeds:
 
 # 8. Voice Support
 
-## 8.1 Option A: Separate STT/TTS (Current Plan)
-### STT
+## 8.1 Option A: ElevenLabs Realtime (Chosen for v0)
 - Webview mic → audio chunks  
-- Extension → ElevenLabs STT  
-- Returns text prompt for Brain  
+- Extension Host opens ElevenLabs Realtime WebSocket (Node `ws` or `elevenlabs` SDK)  
+- Bidirectional stream: mic frames → WS, TTS frames ← WS  
+- Host relays TTS audio to webview for playback  
+- First final transcript initializes the walkthrough question  
+- Subsequent utterances during WALKING are treated as side questions (queued one-level deep)
 
-### TTS
-- ElevenLabs  
-- Streams narration  
-- Orb in "speaking" state
+Packages:
+- `elevenlabs` (official JS SDK) or raw `ws` client
+- Keep API key in host; never in webview
 
 ## 8.2 Option B: OpenAI Realtime API (Alternative)
 **Consideration:** OpenAI's Realtime API provides unified STT + TTS via WebSocket:
@@ -318,7 +319,25 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 
 ---
 
-# 14. Out of Scope (Future Work)
+# 14. Dependencies and Setup (v0)
+
+Packages:
+- `ts-morph`, `tree-sitter` (parsing)
+- `better-sqlite3` + `sqlite-vec` (extension) or `sqlite-vss` (npm) (vectors)
+- `@xenova/transformers`, `onnxruntime-node` (local embeddings)
+- `ripgrep` binary (token candidates)
+- `elevenlabs` (realtime voice) or `ws`
+
+Env vars:
+- `ELEVENLABS_API_KEY`, `ELEVENLABS_MODEL`, optional `ELEVENLABS_AGENT_ID`
+- `OPENAI_API_KEY` (for summaries)
+
+Audio:
+- Use a single consistent format (e.g., PCM16LE 16kHz) across webview↔host↔WS
+
+---
+
+# 15. Out of Scope (Future Work)
 
 - Task stack for nested questions  
 - Inline annotations  
@@ -329,7 +348,7 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 
 ---
 
-# 15. Launch Criteria
+# 16. Launch Criteria
 
 ✅ Local index functional  
 ✅ Hybrid retrieval (f1–f4)  
@@ -338,10 +357,11 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 ✅ Side Q&A returns to flow  
 ✅ UI stable with simple state machine  
 ✅ No source code leaves local environment  
+✅ Local embeddings integrated into retrieval (f1) and persisted to SQLite
 
 ---
 
-# 16. Conclusion
+# 17. Conclusion
 
 Traverse v0 introduces a new way to understand codebases: **voice-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
 It balances privacy, speed, and clarity, while laying a foundation for richer features in future versions.
