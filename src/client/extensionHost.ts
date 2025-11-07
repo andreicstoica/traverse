@@ -44,6 +44,11 @@ export async function activate(context: vscode.ExtensionContext) {
 		const query = 'authentication';
 		const results = await manager.findRelevantSymbols(query, 5);
 		vscode.window.showInformationMessage(`Found ${results.length} symbols for "${query}"`);
+
+		const plan = await manager.planTrace('Walk me through authentication');
+		vscode.window.showInformationMessage(
+			`Trace ready with ${plan.totalSteps} steps. First step: ${plan.steps[0]?.symbol ?? 'n/a'}`
+		);
 	});
 
 	context.subscriptions.push(disposable);

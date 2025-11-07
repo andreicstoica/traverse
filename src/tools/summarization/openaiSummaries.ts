@@ -1,5 +1,5 @@
 import { OpenAI } from 'openai';
-import Database, { type Database as DatabaseType } from 'better-sqlite3';
+import type { Database as DatabaseType } from 'better-sqlite3';
 import * as crypto from 'crypto';
 
 let openaiClient: OpenAI | null = null;
@@ -12,20 +12,17 @@ function initializeOpenAI(): void {
     openaiClient = new OpenAI({ apiKey });
 }
 
-function hashText(text: string): string {
-    return crypto.createHash('sha256').update(text).digest('hex');
-}
-
 export async function summarizeChunk(
     db: DatabaseType,
     chunkText: string,
-    neighborSymbols: string[]
+    neighborSymbols: string[],
+    textHashOverride?: string
 ): Promise<string> {
     if (!openaiClient) {
         initializeOpenAI();
     }
 
-    const textHash = hashText(chunkText);
+    const textHash = textHashOverride ?? crypto.createHash('sha256').update(chunkText).digest('hex');
 
     // Check cache
     const cached = db.prepare(`
@@ -67,4 +64,3 @@ export async function summarizeChunk(
 
     return summary;
 }
-

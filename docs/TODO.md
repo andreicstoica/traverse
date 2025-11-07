@@ -16,9 +16,18 @@ Use it to track milestone progress and unblock v0 launch.
 - [x] Implement chunk extraction + embedding persistence into SQLite (Transformers.js pipeline).
 - [x] Wire sqlite-vss vector similarity (f1) plus BM25/token candidates (ripgrep) and symbol/name heuristics (f2–f3).
 - [x] Build graph-based reranker + edge scoring that prioritizes imports/calls relevant to the query trace.
-- [ ] Generate mini subgraph + ordered walkthrough steps with guardrails on max depth and branching.
-- [ ] Cache summaries per symbol/chunk to avoid redundant LLM calls during multi-step walkthroughs.
-- [ ] Send finished datastructure of steps with contextual info (file/symbol, what text the voice model should speak, etc.) once done creating the traversal to ensure efficient conversation/next steps once the response is generated. 
+- [x] Generate mini subgraph + ordered walkthrough steps with guardrails on max depth and branching.
+  - `tracePlanner.ts` now expands <=12 nodes at depth<=2 with branching caps, orders them deterministically (dependencies → seeds → dependents → context), and streams `trace.ready`/`trace.step` events per §7.4.
+- [x] Cache summaries per symbol/chunk to avoid redundant LLM calls during multi-step walkthroughs.
+  - Summaries are keyed by the stored `chunks.text_hash` in SQLite (`chunk_summaries` table) so repeated traversals reuse prior LLM calls.
+- [x] Send finished datastructure of steps with contextual info (file/symbol, what text the voice model should speak, etc.) once done creating the traversal to ensure efficient conversation/next steps once the response is generated. 
+  - Brain RPC `planTrace` returns the structured payload (`TracePlanPayload`), and the worker streams JSON-serializable `TraceStepEvent`s that already include `summaryId`, `summaryText`, and `ttsText` for ElevenLabs + UI consumption.
+
+## Milestone 2.5 - Webview - Visual UI
+- [ ] Create ASCII orb component that reflacts the states of `idle` `planning` `traversing` etc.
+- [ ] Create a log small scrollable window on the UI that takes in tool calls, etc. to show user what is happening
+- [ ] Create buttons that pair with voice controls for the conversation AI agent -> mic button to start a new session, next button when going through a traverse, and restart when at the end of a traverse.
+- [ ] Hook up the UI to be able to index the existing directory without Agent participation (as a test), single test button at the bottom that just runs indexing with status messages in the scrollable log view. 
 
 ## Milestone 3 — Voice Agent Loop + UI Wiring
 - [ ] Configure the ElevenLabs agent to own mic/STT flows and expose client tools that the conversation loop can call (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`).

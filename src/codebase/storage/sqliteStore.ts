@@ -80,6 +80,11 @@ function ensureSchema(db: DatabaseType): void {
 			value TEXT
 		);
 
+		CREATE TABLE IF NOT EXISTS chunk_summaries (
+			text_hash TEXT PRIMARY KEY,
+			summary TEXT
+		);
+
 		CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);
 		CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(src_sym);
 		CREATE INDEX IF NOT EXISTS idx_relations_dst ON relations(dst_sym);
