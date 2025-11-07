@@ -1,5 +1,6 @@
 import type { Database as DatabaseType } from 'better-sqlite3';
 import { execSync } from 'child_process';
+import * as path from 'path';
 import { embedText } from '../embeddings/pipeline';
 
 export interface SymbolScore {
@@ -9,19 +10,20 @@ export interface SymbolScore {
 
 export async function retrieve(
     db: DatabaseType,
+    workspaceRoot: string,
     query: string,
     topK: number = 5
 ): Promise<SymbolScore[]> {
     const queryEmbedding = await embedText(query);
 
     // f1: Vector similarity (0.45 weight)
-    const vectorScores = await vectorSearch(db, queryEmbedding, topK * 2);
+    const vectorScores = await vectorSearch(db, queryEmbedding, topK * 4);
 
     // f2: BM25 token hits (0.30 weight)
-    const tokenScores = await tokenSearch(db, query, topK * 2);
+    const tokenScores = await tokenSearch(db, workspaceRoot, query, topK * 4);
 
     // f3: Symbol/name match (0.20 weight)
-    const nameScores = await nameMatch(db, query, topK * 2);
+    const nameScores = await nameMatch(db, query, topK * 4);
 
     // Combine scores
     const combined = new Map<number, number>();
@@ -45,17 +47,68 @@ export async function retrieve(
         .slice(0, topK);
 }
 
-async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<SymbolScore[]> {
-    // sqlite-vss KNN search
-    // Note: This is a simplified version - actual VSS API may differ
-    const vec = Buffer.from(queryVec.buffer);
+function cosineSimilarity(a: Float32Array, b: Float32Array): number {
+    const length = Math.min(a.length, b.length);
+    let dot = 0;
+    let normB = 0;
 
-    // For now, return empty - VSS integration needs proper setup
-    // TODO: Implement actual VSS KNN query
-    return [];
+    for (let i = 0; i < length; i++) {
+        const aval = a[i];
+        const bval = b[i];
+        dot += aval * bval;
+        normB += bval * bval;
+    }
+
+    if (normB === 0) {
+        return 0;
+    }
+
+    // query embeddings are already normalized, so only adjust by normB
+    return dot / Math.sqrt(normB);
 }
 
-async function tokenSearch(db: DatabaseType, query: string, topK: number): Promise<SymbolScore[]> {
+async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<SymbolScore[]> {
+    const rows = db.prepare(`
+		SELECT c.symbol_id as symbolId, e.dim as dim, e.vec as vec
+		FROM embeddings e
+		JOIN chunks c ON c.id = e.chunk_id
+	`).all() as Array<{ symbolId: number; dim: number; vec: Buffer }>;
+
+    if (rows.length === 0) {
+        return [];
+    }
+
+    const scores = new Map<number, number>();
+    for (const row of rows) {
+        if (row.dim !== queryVec.length) {
+            continue;
+        }
+
+        const embedding = new Float32Array(row.vec.buffer, row.vec.byteOffset, row.dim);
+
+        const similarity = cosineSimilarity(queryVec, embedding);
+        if (!Number.isFinite(similarity)) {
+            continue;
+        }
+
+        const current = scores.get(row.symbolId);
+        if (current === undefined || similarity > current) {
+            scores.set(row.symbolId, similarity);
+        }
+    }
+
+    return Array.from(scores.entries())
+        .map(([symbolId, score]) => ({ symbolId, score }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
+}
+
+async function tokenSearch(
+    db: DatabaseType,
+    workspaceRoot: string,
+    query: string,
+    topK: number
+): Promise<SymbolScore[]> {
     try {
         // Use ripgrep to find matching lines
         const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
@@ -64,21 +117,27 @@ async function tokenSearch(db: DatabaseType, query: string, topK: number): Promi
         }
 
         const pattern = keywords.join('|');
-        const rgOutput = execSync(`rg -n "${pattern}" --type ts --type js`, { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
+        const rgOutput = execSync(`rg -n "${pattern}" --type ts --type js`, {
+            cwd: workspaceRoot,
+            encoding: 'utf-8',
+            maxBuffer: 10 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
 
         const lineMatches = new Map<number, number>();
         rgOutput.split('\n').forEach((line) => {
             const match = line.match(/^(.+):(\d+):/);
             if (match) {
-                const file = match[1];
+                const file = path.normalize(match[1]);
                 const lineNum = parseInt(match[2], 10);
+                const relPath = path.relative(workspaceRoot, path.isAbsolute(file) ? file : path.join(workspaceRoot, file));
 
                 // Find symbol for this line
                 const symbol = db.prepare(`
 					SELECT id FROM symbols
 					WHERE file = ? AND start_line <= ? AND end_line >= ?
 					LIMIT 1
-				`).get(file, lineNum, lineNum) as { id: number } | undefined;
+				`).get(relPath, lineNum, lineNum) as { id: number } | undefined;
 
                 if (symbol) {
                     lineMatches.set(symbol.id, (lineMatches.get(symbol.id) || 0) + 1);
@@ -90,7 +149,11 @@ async function tokenSearch(db: DatabaseType, query: string, topK: number): Promi
             .map(([symbolId, count]) => ({ symbolId, score: count / keywords.length }))
             .sort((a, b) => b.score - a.score)
             .slice(0, topK);
-    } catch (err) {
+    } catch (err: any) {
+        // ripgrep exits with code 1 when no matches are found; treat it as empty result
+        if (typeof err?.status === 'number' && err.status === 1) {
+            return [];
+        }
         console.warn('Token search failed:', err);
         return [];
     }

@@ -82,7 +82,7 @@ export class BrainWorker {
         }
 
         const db = this.getDatabase(workspaceRoot);
-        return retrieve(db, query, topK ?? 5);
+        return retrieve(db, workspaceRoot, query, topK ?? 5);
     }
 }
 
