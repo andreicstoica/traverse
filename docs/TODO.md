@@ -8,9 +8,9 @@ Use it to track milestone progress and unblock v0 launch.
 ## Milestone 1 — Brain Process + Local Index Backbone
 - [x] Restructure repo into `client`, `conversation`, `codebase`, and `tools` packages so code mirrors the spec.
 - [x] Bootstrap SQLite schema (files, symbols, relations, chunks, embeddings) with WAL + vacuum settings.
-- [ ] Refresh the index only when a new conversation begins by re-indexing files that changed since the previous session.
-- [ ] Move indexing/retrieval work into a dedicated JSON-RPC “Brain” worker over stdio so the extension host stays responsive.
-- [ ] Emit progress events (`index.progress`, `index.error`) from the Brain and surface them in the host logs.
+- [x] Refresh the index only when a new conversation begins by re-indexing files that changed since the previous session.
+- [x] Move indexing/retrieval work into a dedicated JSON-RPC “Brain” worker over stdio so the extension host stays responsive.
+- [x] Emit events (`index.error`, `index.ready`) from the Brain and surface them in the host logs.
 
 ## Milestone 2 — Retrieval, Ranking, and Walkthrough Planning
 - [x] Implement chunk extraction + embedding persistence into SQLite (Transformers.js pipeline).

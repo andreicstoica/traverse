@@ -1,27 +1,31 @@
-import type { Database as DatabaseType } from 'better-sqlite3';
-import { openDatabase } from '../codebase/storage/sqliteStore';
-import { indexWorkspace } from '../codebase/indexing/workspaceIndexer';
-import { retrieve, type SymbolScore } from '../codebase/retrieval/hybridRetriever';
+import { randomUUID } from 'crypto';
+import type { SymbolScore } from '../codebase/retrieval/hybridRetriever';
+import { BrainClient } from '../tools/brain/brainClient';
 
 export class ConversationManager {
-    private db: DatabaseType | null = null;
+    private conversationId: string | null = null;
 
-    constructor(private readonly workspaceRoot: string) {}
+    constructor(
+        private readonly workspaceRoot: string,
+        private readonly brainClient: BrainClient
+    ) {}
 
-    private getDatabase(): DatabaseType {
-        if (!this.db) {
-            this.db = openDatabase(this.workspaceRoot);
+    async beginConversation(forceNew: boolean = false): Promise<void> {
+        if (this.conversationId && !forceNew) {
+            return;
         }
-        return this.db;
-    }
-
-    async prepareWorkspaceIndex(): Promise<void> {
-        const db = this.getDatabase();
-        await indexWorkspace(this.workspaceRoot, db);
+        this.conversationId = randomUUID();
+        await this.brainClient.startConversation(this.workspaceRoot, this.conversationId);
     }
 
     async findRelevantSymbols(query: string, topK: number = 5): Promise<SymbolScore[]> {
-        const db = this.getDatabase();
-        return retrieve(db, query, topK);
+        await this.ensureConversation();
+        return this.brainClient.retrieveSymbols(this.workspaceRoot, query, topK);
+    }
+
+    private async ensureConversation(): Promise<void> {
+        if (!this.conversationId) {
+            await this.beginConversation(false);
+        }
     }
 }

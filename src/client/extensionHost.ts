@@ -1,16 +1,20 @@
 import * as dotenv from 'dotenv';
 import * as vscode from 'vscode';
-import { initializeEmbeddings } from '../codebase/embeddings/pipeline';
 import { ConversationManager } from '../conversation/conversationManager';
 import { OrbPanel } from './webview/orbPanel';
+import { BrainClient } from '../tools/brain/brainClient';
 
 dotenv.config();
 
 const workspaceManagers = new Map<string, ConversationManager>();
+let brainClient: BrainClient | null = null;
 
 function getConversationManager(workspaceRoot: string): ConversationManager {
+	if (!brainClient) {
+		throw new Error('Brain client not initialized');
+	}
 	if (!workspaceManagers.has(workspaceRoot)) {
-		workspaceManagers.set(workspaceRoot, new ConversationManager(workspaceRoot));
+		workspaceManagers.set(workspaceRoot, new ConversationManager(workspaceRoot, brainClient));
 	}
 	return workspaceManagers.get(workspaceRoot)!;
 }
@@ -18,7 +22,8 @@ function getConversationManager(workspaceRoot: string): ConversationManager {
 export async function activate(context: vscode.ExtensionContext) {
 	console.log('Traverse extension activated');
 
-	await initializeEmbeddings();
+	brainClient = new BrainClient(context.extensionPath);
+	await brainClient.initialize();
 	const orbPanel = new OrbPanel(context.extensionUri);
 
 	const disposable = vscode.commands.registerCommand('traverse.helloWorld', async () => {
@@ -32,9 +37,9 @@ export async function activate(context: vscode.ExtensionContext) {
 		const workspaceRoot = workspaceFolders[0].uri.fsPath;
 		const manager = getConversationManager(workspaceRoot);
 
-		vscode.window.showInformationMessage('Indexing workspace for Traverse...');
-		await manager.prepareWorkspaceIndex();
-		vscode.window.showInformationMessage('Indexing complete!');
+		vscode.window.showInformationMessage('Refreshing Traverse index for this conversation...');
+		await manager.beginConversation(true);
+		vscode.window.showInformationMessage('Conversation index ready.');
 
 		const query = 'authentication';
 		const results = await manager.findRelevantSymbols(query, 5);
@@ -46,4 +51,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
 export function deactivate() {
 	workspaceManagers.clear();
+	brainClient?.dispose();
+	brainClient = null;
 }
