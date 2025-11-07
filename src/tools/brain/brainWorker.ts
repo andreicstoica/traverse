@@ -3,6 +3,8 @@ import { openDatabase } from '../../codebase/storage/sqliteStore';
 import { indexWorkspace } from '../../codebase/indexing/workspaceIndexer';
 import { retrieve, type SymbolScore } from '../../codebase/retrieval/hybridRetriever';
 import { JsonRpcPeer } from './jsonRpc';
+import { planTrace } from '../../codebase/planning/tracePlanner';
+import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent } from '../../types/traverse';
 
 interface StartConversationParams {
     workspaceRoot: string;
@@ -12,6 +14,13 @@ interface StartConversationParams {
 interface RetrieveParams {
     workspaceRoot: string;
     query: string;
+    topK?: number;
+}
+
+interface PlanTraceParams {
+    workspaceRoot: string;
+    conversationId: string;
+    question: string;
     topK?: number;
 }
 
@@ -31,6 +40,7 @@ export class BrainWorker {
     constructor() {
         this.rpc.onRequest('brain/startConversation', (params) => this.handleStartConversation(params));
         this.rpc.onRequest('brain/retrieveSymbols', (params) => this.handleRetrieveSymbols(params));
+        this.rpc.onRequest('brain/planTrace', (params) => this.handlePlanTrace(params));
     }
 
     start(): void {
@@ -82,7 +92,42 @@ export class BrainWorker {
         }
 
         const db = this.getDatabase(workspaceRoot);
-        return retrieve(db, query, topK ?? 5);
+        return retrieve(db, workspaceRoot, query, topK ?? 5);
+    }
+
+    private async handlePlanTrace(rawParams: unknown): Promise<TracePlanPayload> {
+        const params = rawParams as Partial<PlanTraceParams>;
+        const workspaceRoot = asString(params?.workspaceRoot);
+        const conversationId = asString(params?.conversationId);
+        const question = asString(params?.question);
+        const topK = params?.topK !== undefined ? asNumber(params?.topK) : undefined;
+
+        if (!workspaceRoot || !conversationId || !question) {
+            throw new Error('workspaceRoot, conversationId, and question are required');
+        }
+
+        const lastId = this.lastConversationId.get(workspaceRoot);
+        if (!lastId || lastId !== conversationId) {
+            throw new Error('Conversation not initialized or mismatched for this workspace');
+        }
+
+        const db = this.getDatabase(workspaceRoot);
+        return planTrace(db, workspaceRoot, question, {
+            topK: topK ?? 5,
+            conversationId,
+            onReady: (event: TraceReadyEvent) => {
+                this.rpc.sendNotification('trace.ready', event);
+            },
+            onStep: (step) => {
+                const event: TraceStepEvent = {
+                    workspaceRoot,
+                    conversationId,
+                    question,
+                    step,
+                };
+                this.rpc.sendNotification('trace.step', event);
+            },
+        });
     }
 }
 

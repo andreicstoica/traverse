@@ -1,5 +1,11 @@
 import { ElevenLabsClient } from 'elevenlabs';
 
+/*
+
+I THINK THIS IS NOT CORRECT FOR ELEVEN LABS AGENTS -> REFER TO THEIR DOCS!!! Use context7 if necessary.
+
+*/
+
 let client: ElevenLabsClient | null = null;
 
 export function initializeVoice(): void {

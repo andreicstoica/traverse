@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { SymbolScore } from '../../codebase/retrieval/hybridRetriever';
+import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent } from '../../types/traverse';
 import { JsonRpcPeer } from './jsonRpc';
 
 interface IndexEventParams {
@@ -45,6 +46,21 @@ export class BrainClient {
             topK,
         });
         return result;
+    }
+
+    async planTrace(
+        workspaceRoot: string,
+        conversationId: string,
+        question: string,
+        topK: number = 5
+    ): Promise<TracePlanPayload> {
+        const connection = await this.ensureConnection();
+        return connection.sendRequest<TracePlanPayload>('brain/planTrace', {
+            workspaceRoot,
+            conversationId,
+            question,
+            topK,
+        });
     }
 
     dispose(): void {
@@ -111,6 +127,8 @@ export class BrainClient {
             const connection = new JsonRpcPeer(stdout, stdin);
             connection.onNotification('index.ready', (params) => this.handleIndexReady(params));
             connection.onNotification('index.error', (params) => this.handleIndexError(params));
+            connection.onNotification('trace.ready', (params) => this.handleTraceReady(params));
+            connection.onNotification('trace.step', (params) => this.handleTraceStep(params));
 
             this.worker = child;
             this.connection = connection;
@@ -130,5 +148,20 @@ export class BrainClient {
         const formatted = `[Brain] index error in ${params.workspaceRoot}: ${message}`;
         console.error(formatted);
         vscode.window.showErrorMessage(formatted);
+    }
+
+    private handleTraceReady(raw: unknown): void {
+        const params = raw as TraceReadyEvent;
+        console.log(
+            `[Brain] trace ready (${params.totalSteps} steps) for ${params.workspaceRoot} / ${params.conversationId}`
+        );
+    }
+
+    private handleTraceStep(raw: unknown): void {
+        const params = raw as TraceStepEvent;
+        const { step } = params;
+        console.log(
+            `[Brain] trace step #${step.stepIndex} — ${step.symbol} (${step.file}:${step.startLine}-${step.endLine})`
+        );
     }
 }

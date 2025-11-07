@@ -1,6 +1,7 @@
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
+import { load as loadSqliteVss } from 'sqlite-vss';
 
 const DEFAULT_INDEX_PATH = '.traverse/index.sqlite';
 export function openDatabase(workspaceRoot: string): DatabaseType {
@@ -20,8 +21,7 @@ export function openDatabase(workspaceRoot: string): DatabaseType {
 
     // Load sqlite-vss extension
     try {
-        const vssPath = require.resolve('sqlite-vss/better-sqlite3-vss');
-        db.loadExtension(vssPath);
+        loadSqliteVss(db);
     } catch (err) {
         console.warn('Failed to load sqlite-vss extension:', err);
     }
@@ -73,6 +73,16 @@ function ensureSchema(db: DatabaseType): void {
 			dim INT,
 			vec BLOB,
 			FOREIGN KEY(chunk_id) REFERENCES chunks(id)
+		);
+
+		CREATE TABLE IF NOT EXISTS metadata (
+			key TEXT PRIMARY KEY,
+			value TEXT
+		);
+
+		CREATE TABLE IF NOT EXISTS chunk_summaries (
+			text_hash TEXT PRIMARY KEY,
+			summary TEXT
 		);
 
 		CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);

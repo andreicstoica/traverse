@@ -1,7 +1,7 @@
 import { Project } from 'ts-morph';
 import * as path from 'path';
 import * as fs from 'fs';
-import type { Database as DatabaseType } from 'better-sqlite3';
+import type { Database as DatabaseType, Statement as StatementType } from 'better-sqlite3';
 import { extractChunks } from './chunking';
 import { embedText } from '../embeddings/pipeline';
 
@@ -12,8 +12,6 @@ const DEFAULT_EXCLUDE_PATTERNS = [
     '.git',
     '.traverse',
     'coverage',
-    '.next',
-    '.turbo',
     'out',
 ];
 
@@ -22,11 +20,18 @@ interface FileMetadata {
     mtime: number;
 }
 
+function embeddingToBuffer(vec: Float32Array): Buffer {
+    return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
+}
+
 interface GitignorePattern {
     pattern: string;
     negated: boolean;
     isDirectory: boolean;
 }
+
+const EMBEDDINGS_VSS_TABLE = 'embeddings_vss';
+const EMBEDDING_DIM_META_KEY = 'embedding_dim';
 
 function parseGitignore(content: string): GitignorePattern[] {
     const patterns: GitignorePattern[] = [];
@@ -169,6 +174,41 @@ function findSourceFiles(workspaceRoot: string): string[] {
     return files;
 }
 
+function hasVssTable(db: DatabaseType): boolean {
+    const row = db
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+        .get(EMBEDDINGS_VSS_TABLE) as { name: string } | undefined;
+    return Boolean(row);
+}
+
+function upsertEmbeddingDim(db: DatabaseType, dim: number): void {
+    db.prepare(`
+		INSERT OR REPLACE INTO metadata (key, value)
+		VALUES (?, ?)
+	`).run(EMBEDDING_DIM_META_KEY, String(dim));
+}
+
+function ensureVssTable(db: DatabaseType, dim: number): void {
+    if (dim <= 0 || Number.isNaN(dim)) {
+        return;
+    }
+    const exists = hasVssTable(db);
+    if (!exists) {
+        db.exec(`
+			CREATE VIRTUAL TABLE IF NOT EXISTS ${EMBEDDINGS_VSS_TABLE}
+			USING vss0(chunk_id INTEGER PRIMARY KEY, embedding float[${dim}])
+		`);
+    }
+
+    const storedDim = db
+        .prepare(`SELECT value FROM metadata WHERE key = ?`)
+        .get(EMBEDDING_DIM_META_KEY) as { value: string } | undefined;
+
+    if (!storedDim || Number(storedDim.value) !== dim) {
+        upsertEmbeddingDim(db, dim);
+    }
+}
+
 export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): Promise<void> {
     // Find all source files with proper excludes
     const sourceFiles = findSourceFiles(workspaceRoot);
@@ -209,6 +249,13 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 SELECT id FROM chunks WHERE file IN (${placeholders})
             )
         `).run(...stalePaths);
+        if (hasVssTable(db)) {
+            db.prepare(`
+                DELETE FROM ${EMBEDDINGS_VSS_TABLE} WHERE chunk_id IN (
+                    SELECT id FROM chunks WHERE file IN (${placeholders})
+                )
+            `).run(...stalePaths);
+        }
         db.prepare(`
             DELETE FROM chunks WHERE file IN (${placeholders})
         `).run(...stalePaths);
@@ -254,6 +301,36 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
         INSERT OR REPLACE INTO embeddings (chunk_id, dim, vec)
         VALUES (?, ?, ?)
     `);
+    let deleteFileVssEmbeddings: StatementType | null = hasVssTable(db)
+        ? db.prepare(`
+            DELETE FROM ${EMBEDDINGS_VSS_TABLE}
+            WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
+        `)
+        : null;
+    let insertEmbeddingVss: StatementType | null = hasVssTable(db)
+        ? db.prepare(`
+            INSERT OR REPLACE INTO ${EMBEDDINGS_VSS_TABLE} (chunk_id, embedding)
+            VALUES (?, ?)
+        `)
+        : null;
+    const ensureVssPrepared = (dim: number): void => {
+        if (insertEmbeddingVss && deleteFileVssEmbeddings) {
+            return;
+        }
+        ensureVssTable(db, dim);
+        if (!deleteFileVssEmbeddings) {
+            deleteFileVssEmbeddings = db.prepare(`
+                DELETE FROM ${EMBEDDINGS_VSS_TABLE}
+                WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
+            `);
+        }
+        if (!insertEmbeddingVss) {
+            insertEmbeddingVss = db.prepare(`
+                INSERT OR REPLACE INTO ${EMBEDDINGS_VSS_TABLE} (chunk_id, embedding)
+                VALUES (?, ?)
+            `);
+        }
+    };
     const insertRelation = db.prepare(`
         INSERT INTO relations (src_sym, rel, dst_sym)
         VALUES (?, ?, ?)
@@ -282,6 +359,9 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
 
         // Generate embeddings for all chunks (async, outside transaction)
         const embeddings = await Promise.all(chunks.map((chunk) => embedText(chunk.text)));
+        if (embeddings.length > 0) {
+            ensureVssPrepared(embeddings[0].length);
+        }
 
         // Start transaction for this file
         const transaction = db.transaction(() => {
@@ -290,6 +370,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             deleteFileRelations.run(relPath, relPath);
             // Delete embeddings (references chunks)
             deleteFileEmbeddings.run(relPath);
+            deleteFileVssEmbeddings?.run(relPath);
             // Delete chunks (references symbols)
             deleteFileChunks.run(relPath);
             // Delete symbols last
@@ -327,8 +408,9 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 // Persist embedding
                 const embedding = embeddings[i];
                 const dim = embedding.length;
-                const vec = Buffer.from(embedding.buffer);
+                const vec = embeddingToBuffer(embedding);
                 insertEmbedding.run(chunkId, dim, vec);
+                insertEmbeddingVss?.run(chunkId, vec);
             }
 
             // Insert relations (resolve symbol names to DB IDs)
