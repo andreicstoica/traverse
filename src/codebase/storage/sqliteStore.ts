@@ -36,8 +36,7 @@ function ensureSchema(db: DatabaseType): void {
 			path TEXT PRIMARY KEY,
 			ext TEXT,
 			size INT,
-			mtime INT,
-			hash TEXT
+			mtime INT
 		);
 
 		CREATE TABLE IF NOT EXISTS symbols (
