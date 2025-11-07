@@ -8,6 +8,9 @@ export interface SymbolScore {
     score: number;
 }
 
+const VSS_TABLE_NAME = 'embeddings_vss';
+const GRAPH_MAX_DEPTH = 3;
+
 export async function retrieve(
     db: DatabaseType,
     workspaceRoot: string,
@@ -25,6 +28,14 @@ export async function retrieve(
     // f3: Symbol/name match (0.20 weight)
     const nameScores = await nameMatch(db, query, topK * 4);
 
+    const candidateIds = new Set<number>([
+        ...vectorScores.map((s) => s.symbolId),
+        ...tokenScores.map((s) => s.symbolId),
+        ...nameScores.map((s) => s.symbolId),
+    ]);
+
+    const graphScores = computeGraphBoost(db, candidateIds, vectorScores, tokenScores, nameScores);
+
     // Combine scores
     const combined = new Map<number, number>();
 
@@ -38,6 +49,10 @@ export async function retrieve(
 
     nameScores.forEach(({ symbolId, score }) => {
         combined.set(symbolId, (combined.get(symbolId) || 0) + score * 0.20);
+    });
+
+    graphScores.forEach(({ symbolId, score }) => {
+        combined.set(symbolId, (combined.get(symbolId) || 0) + score * 0.05);
     });
 
     // Return top K
@@ -68,6 +83,49 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 }
 
 async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<SymbolScore[]> {
+    if (hasVssIndex(db)) {
+        try {
+            const vssResults = vectorSearchVss(db, queryVec, topK);
+            if (vssResults.length > 0) {
+                return vssResults;
+            }
+        } catch (err) {
+            console.warn('Vector search via sqlite-vss failed, falling back to linear scan:', err);
+        }
+    }
+    return vectorSearchLinear(db, queryVec, topK);
+}
+
+function hasVssIndex(db: DatabaseType): boolean {
+    const row = db
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+        .get(VSS_TABLE_NAME) as { name: string } | undefined;
+    return Boolean(row);
+}
+
+function bufferFromVector(vec: Float32Array): Buffer {
+    return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
+}
+
+function vectorSearchVss(db: DatabaseType, queryVec: Float32Array, topK: number): SymbolScore[] {
+    const queryBlob = bufferFromVector(queryVec);
+    const rows = db
+        .prepare(`
+			SELECT c.symbol_id as symbolId, results.distance as distance
+			FROM vss_search(${VSS_TABLE_NAME}, ?, ?) AS results
+			JOIN ${VSS_TABLE_NAME} ev ON ev.rowid = results.rowid
+			JOIN chunks c ON c.id = ev.chunk_id
+			LIMIT ?
+		`)
+        .all(topK, queryBlob, topK) as Array<{ symbolId: number; distance: number }>;
+
+    return rows.map(({ symbolId, distance }) => ({
+        symbolId,
+        score: distance >= 0 ? 1 / (1 + distance) : 0,
+    }));
+}
+
+function vectorSearchLinear(db: DatabaseType, queryVec: Float32Array, topK: number): SymbolScore[] {
     const rows = db.prepare(`
 		SELECT c.symbol_id as symbolId, e.dim as dim, e.vec as vec
 		FROM embeddings e
@@ -182,4 +240,104 @@ async function nameMatch(db: DatabaseType, query: string, topK: number): Promise
         });
         return { symbolId: id, score: score / keywords.length };
     }).sort((a, b) => b.score - a.score).slice(0, topK);
+}
+
+interface GraphEdge {
+    src: number;
+    dst: number;
+}
+
+function fetchGraphEdges(db: DatabaseType, symbolIds: number[]): GraphEdge[] {
+    if (symbolIds.length === 0) {
+        return [];
+    }
+
+    const json = JSON.stringify(symbolIds);
+    return db.prepare(`
+		SELECT src_sym as src, dst_sym as dst
+		FROM relations
+		WHERE src_sym IN (SELECT value FROM json_each(?))
+		   OR dst_sym IN (SELECT value FROM json_each(?))
+	`).all(json, json) as GraphEdge[];
+}
+
+function computeGraphBoost(
+    db: DatabaseType,
+    candidateIds: Set<number>,
+    vectorScores: SymbolScore[],
+    tokenScores: SymbolScore[],
+    nameScores: SymbolScore[]
+): SymbolScore[] {
+    if (candidateIds.size === 0) {
+        return [];
+    }
+
+    const edges = fetchGraphEdges(db, Array.from(candidateIds));
+    if (edges.length === 0) {
+        return [];
+    }
+
+    const adjacency = new Map<number, Set<number>>();
+    const addEdge = (from: number, to: number): void => {
+        if (!adjacency.has(from)) {
+            adjacency.set(from, new Set());
+        }
+        adjacency.get(from)!.add(to);
+    };
+    edges.forEach(({ src, dst }) => {
+        addEdge(src, dst);
+        addEdge(dst, src);
+    });
+
+    let seeds = vectorScores.slice(0, 3).map((s) => s.symbolId);
+    if (seeds.length === 0) {
+        seeds = tokenScores.slice(0, 3).map((s) => s.symbolId);
+    }
+    if (seeds.length === 0) {
+        seeds = nameScores.slice(0, 3).map((s) => s.symbolId);
+    }
+    if (seeds.length === 0) {
+        seeds = Array.from(candidateIds).slice(0, 3);
+    }
+    if (seeds.length === 0) {
+        return [];
+    }
+
+    const queue: Array<{ id: number; dist: number }> = [];
+    const visited = new Map<number, number>();
+    seeds.forEach((seed) => {
+        visited.set(seed, 0);
+        queue.push({ id: seed, dist: 0 });
+    });
+
+    while (queue.length > 0) {
+        const { id, dist } = queue.shift()!;
+        if (dist >= GRAPH_MAX_DEPTH) {
+            continue;
+        }
+        const neighbors = adjacency.get(id);
+        if (!neighbors) {
+            continue;
+        }
+        neighbors.forEach((neighbor) => {
+            const nextDist = dist + 1;
+            const existing = visited.get(neighbor);
+            if (existing !== undefined && existing <= nextDist) {
+                return;
+            }
+            visited.set(neighbor, nextDist);
+            queue.push({ id: neighbor, dist: nextDist });
+        });
+    }
+
+    const scores = new Map<number, number>();
+    visited.forEach((distance, id) => {
+        if (!candidateIds.has(id) || distance > GRAPH_MAX_DEPTH) {
+            return;
+        }
+        const score = 1 - distance / (GRAPH_MAX_DEPTH + 1);
+        scores.set(id, score);
+    });
+
+    return Array.from(scores.entries()).map(([symbolId, score]) => ({ symbolId, score }));
 }

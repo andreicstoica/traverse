@@ -14,8 +14,8 @@ Use it to track milestone progress and unblock v0 launch.
 
 ## Milestone 2 — Retrieval, Ranking, and Walkthrough Planning
 - [x] Implement chunk extraction + embedding persistence into SQLite (Transformers.js pipeline).
-- [x] Wire vector similarity (f1), BM25/token candidates via ripgrep (f2), and symbol/name heuristics (f3) ahead of the graph boost (f4).
-- [ ] Build graph-based reranker + edge scoring that prioritizes imports/calls relevant to the query trace.
+- [x] Wire sqlite-vss vector similarity (f1) plus BM25/token candidates (ripgrep) and symbol/name heuristics (f2–f3).
+- [x] Build graph-based reranker + edge scoring that prioritizes imports/calls relevant to the query trace.
 - [ ] Generate mini subgraph + ordered walkthrough steps with guardrails on max depth and branching.
 - [ ] Cache summaries per symbol/chunk to avoid redundant LLM calls during multi-step walkthroughs.
 - [ ] Send finished datastructure of steps with contextual info (file/symbol, what text the voice model should speak, etc.) once done creating the traversal to ensure efficient conversation/next steps once the response is generated. 
