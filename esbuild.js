@@ -24,9 +24,10 @@ const esbuildProblemMatcherPlugin = {
 };
 
 async function main() {
-	// Build extension
-	const extensionCtx = await esbuild.context({
-		entryPoints: ['src/extension.ts'],
+	const ctx = await esbuild.context({
+		entryPoints: [
+			'src/extension.ts'
+		],
 		bundle: true,
 		format: 'cjs',
 		minify: production,
@@ -34,31 +35,18 @@ async function main() {
 		sourcesContent: false,
 		platform: 'node',
 		outfile: 'dist/extension.js',
-		external: ['vscode'],
+		external: ['vscode', 'onnxruntime-node', 'better-sqlite3', '@xenova/transformers'],
 		logLevel: 'silent',
-		plugins: [esbuildProblemMatcherPlugin],
+		plugins: [
+			/* add to the end of plugins array */
+			esbuildProblemMatcherPlugin,
+		],
 	});
-
-	// Build brain process
-	const brainCtx = await esbuild.context({
-		entryPoints: ['src/brain/index.ts'],
-		bundle: true,
-		format: 'cjs',
-		minify: production,
-		sourcemap: !production,
-		sourcesContent: false,
-		platform: 'node',
-		outfile: 'dist/brain/index.js',
-		external: ['vscode'], // Brain doesn't use vscode, but keep for consistency
-		logLevel: 'silent',
-		plugins: [esbuildProblemMatcherPlugin],
-	});
-
 	if (watch) {
-		await Promise.all([extensionCtx.watch(), brainCtx.watch()]);
+		await ctx.watch();
 	} else {
-		await Promise.all([extensionCtx.rebuild(), brainCtx.rebuild()]);
-		await Promise.all([extensionCtx.dispose(), brainCtx.dispose()]);
+		await ctx.rebuild();
+		await ctx.dispose();
 	}
 }
 

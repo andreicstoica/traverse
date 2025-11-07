@@ -49,6 +49,25 @@ VS Code Extension
 - **Retrieval with real structure**, not naive grep/semantics.  
 - **Fully resettable** at any point via Restart.
 
+**v0 performance requirement**
+- The VS Code extension host must stay responsive by offloading indexing, retrieval, and planning to a dedicated “Brain” process that is driven via JSON-RPC over stdio. The host’s job is to proxy user actions to that process and reflect the responses in the UI.
+
+---
+
+## Implementation Status (Nov 2025)
+
+**Done**
+- Repository reorganized into `client` (extension + webview), `conversation` (manager/orchestration), `codebase` (indexing, embeddings, retrieval, sqlite store), and `tools` (voice + summarization) so code now mirrors the Architecture diagram.
+- Conversation manager scaffolds workspace indexing + retrieval over the shared SQLite DB, and the VS Code command exercises that flow.
+- Embedding pipeline (Transformers.js) + chunk extraction write to SQLite; schema bootstrapping and WAL setup run automatically.
+- Orb webview shell exists so UI wiring has a home.
+
+**Still needed**
+- Spin up the JSON-RPC/stdio “Brain” service so heavy indexing/retrieval work is fully off the VS Code thread (blocker for v0 responsiveness).
+- Finish sqlite-vss vector search hookup (f1 currently stubbed) and add graph-based reranking.
+- Build the mini subgraph, walkthrough plan builder, and side-question handler that feed the UI.
+- Implement realtime voice loop (mic → ElevenLabs/OpenAI → TTS back to orb) and hook commands/buttons into conversation state.
+
 ---
 
 # 3. Local Index
@@ -127,7 +146,7 @@ pnpm add ts-morph better-sqlite3 ws
 
 # Vector search (pick one)
 pnpm add sqlite-vss               # simple npm vector ext
-# or plan to load sqlite-vec as a native extension at runtime (see SQLITE_VEC_SETUP.md)
+# or plan to load sqlite-vec as a native extension at runtime (dedicated setup doc TBD)
 
 # ElevenLabs (Realtime + REST)
 pnpm add elevenlabs               # official JS SDK (Node/browser)
@@ -161,6 +180,8 @@ Agent setup (optional):
 Notes:
 - Do NOT use `@elevenlabs/react-native` in a VS Code extension.
 - Keep API keys in the extension host; never expose to webview.
+- `sqlite-vss` currently loads successfully, but the actual KNN query code still needs to be implemented (see §6 status note).
+- JSON-RPC/stdio IPC plumbing between the extension host and the Brain service is now part of v0; schedulers should budget time for message definitions (`indexWorkspace`, `retrieve`, `planTrace`, `answerFollowup`) and process management.
 
 ---
 
@@ -235,6 +256,8 @@ If user is currently focused in a file or symbol, graph distance is:
 ```
 S = 0.45*f1 + 0.30*f2 + 0.20*f3 + 0.05*f4
 ```
+
+_Status (Nov 2025): scoring pipeline exists in code, but f1 is returning an empty result until sqlite-vss KNN wiring lands. Token/name heuristics (f2/f3) currently drive all hits._
 
 ### Seed selection
 
