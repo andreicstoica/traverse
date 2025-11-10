@@ -40,7 +40,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private orbState: OrbVisualState = 'idle';
 	private currentStepIndex = -1;
 
-	constructor(private readonly context: vscode.ExtensionContext, private readonly deps: SidebarDependencies) {}
+	constructor(private readonly context: vscode.ExtensionContext, private readonly deps: SidebarDependencies) { }
 
 	resolveWebviewView(webviewView: vscode.WebviewView) {
 		this.webviewView = webviewView;
@@ -144,7 +144,6 @@ export class SidebarView implements vscode.WebviewViewProvider {
 
 		this.currentPlan = null;
 		this.currentStepIndex = -1;
-		this.postWebviewMessage('sidebar/clearLog');
 		this.postState('HOME_IDLE', { orb: 'idle', status: 'Restarted. Ready when you are.' });
 	}
 
@@ -229,7 +228,6 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		<section class="traverse__log" aria-live="polite">
 			<header class="traverse__logHeader">
 				<h2>Log</h2>
-				<button id="clearLogButton" class="traverse__btn traverse__btn--ghost traverse__btn--sm" type="button">Clear</button>
 			</header>
 			<div id="logEntries" class="traverse__logEntries is-empty">
 				<p class="traverse__logEmpty">Log updates will appear here.</p>

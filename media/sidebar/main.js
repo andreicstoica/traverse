@@ -61,7 +61,6 @@ const elements = {
 	micButton: document.getElementById('micButton'),
 	nextButton: document.getElementById('nextButton'),
 	restartButton: document.getElementById('restartButton'),
-	clearLogButton: document.getElementById('clearLogButton'),
 };
 
 let currentState = UIState.HOME_IDLE;
@@ -98,10 +97,6 @@ elements.nextButton.addEventListener('click', () => {
 
 elements.restartButton.addEventListener('click', () => {
 	vscode.postMessage({ type: 'restart' });
-});
-
-elements.clearLogButton.addEventListener('click', () => {
-	clearLog();
 });
 
 window.addEventListener('message', event => {
@@ -144,9 +139,6 @@ window.addEventListener('message', event => {
 				handleStep(payload.step, payload.isLast);
 			}
 			break;
-		case 'sidebar/clearLog':
-			clearLog();
-			break;
 		case 'sidebar/error':
 			elements.status.textContent = payload?.message ?? 'Something went wrong.';
 			setOrb('idle');
@@ -182,12 +174,6 @@ function appendLog(entry, timestamp) {
 	line.append(timeEl, textEl);
 	container.appendChild(line);
 	container.scrollTop = container.scrollHeight;
-}
-
-function clearLog() {
-	const container = elements.logEntries;
-	container.innerHTML = '<p class="traverse__logEmpty">Log cleared.</p>';
-	container.classList.add('is-empty');
 }
 
 function setState(state, statusText) {
