@@ -17,13 +17,6 @@
         "title": "Hello World"
       }
     ],
-    "webviewPanels": [
-      {
-        "type": "traverseViewContainer",
-        "title": "Traverse",
-        "icon": "media/traverse.svg"
-      }
-    ],
     "viewsContainers": {
       "activitybar": [
         {

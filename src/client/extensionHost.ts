@@ -2,7 +2,6 @@ import * as dotenv from 'dotenv';
 import * as vscode from 'vscode';
 import { ConversationManager } from '../conversation/conversationManager';
 import { BrainClient } from '../tools/brain/brainClient';
-import { OrbPanel } from './webview/orbPanel';
 import { registerSidebarView } from './webview/SidebarView';
 
 dotenv.config();
@@ -24,7 +23,6 @@ export async function activate(context: vscode.ExtensionContext) {
 	console.log('Traverse extension activated');
 
 	brainClient = new BrainClient(context.extensionPath);
-	const orbPanel = new OrbPanel(context.extensionUri);
 	registerSidebarView(context, { getConversationManager });
 	await brainClient.initialize();
 
@@ -35,7 +33,6 @@ export async function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
-		orbPanel.show();
 		const workspaceRoot = workspaceFolders[0].uri.fsPath;
 		const manager = getConversationManager(workspaceRoot);
 
