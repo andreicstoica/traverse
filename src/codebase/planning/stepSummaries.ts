@@ -1,7 +1,7 @@
 import type { Database as DatabaseType } from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
-import { summarizeChunk } from '../../tools/summarization/openaiSummaries';
+import { summarizeChunk } from '../../tools/summarization/llmSummaries';
 
 export interface SymbolMetadata {
     symbolId: number;

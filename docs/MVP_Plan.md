@@ -54,19 +54,21 @@ VS Code Extension
 
 ---
 
-## Implementation Status (Nov 2025)
+## Implementation Status (Nov 7, 2025)
 
 **Done**
-- Repository reorganized into `client` (extension + webview), `conversation` (manager/orchestration), `codebase` (indexing, embeddings, retrieval, sqlite store), and `tools` (voice + summarization) so code now mirrors the Architecture diagram.
-- Conversation manager scaffolds workspace indexing + retrieval over the shared SQLite DB, and the VS Code command exercises that flow.
-- Embedding pipeline (Transformers.js) + chunk extraction write to SQLite; schema bootstrapping and WAL setup run automatically.
-- Orb webview shell exists so UI wiring has a home.
+- Repository reorganized into `client` (extension + webview), `conversation` (manager/orchestration), `codebase` (indexing, embeddings, retrieval, sqlite store), and `tools` (voice + summarization) so code mirrors the Architecture diagram.
+- SQLite schema (files, symbols, relations, chunks, embeddings) now bootstraps with WAL/vacuum settings, and indexing only re-runs for conversations whose workspace files changed.
+- Indexing/retrieval/planning live in a dedicated JSON-RPC Brain worker (`brain/startConversation`, `brain/retrieveSymbols`, `brain/planTrace`), and it emits `index.ready` / `index.error` / `trace.ready` / `trace.step` so the host/webview stay responsive.
+- Chunk extraction + embedding persistence pipe into SQLite + `sqlite-vss`, ripgrep token hits, and symbol/name heuristics; the hybrid scorer feeds a graph-based reranker that seeds `tracePlanner.ts`.
+- `tracePlanner.ts` enforces <=12 nodes, depth<=2, branching<=3, orders dependencies → seeds → dependents → context, and streams summaries as it emits walk steps.
+- Step summaries call GPT-5-mini once per `chunks.text_hash`, persist in `chunk_summaries`, and hydrate every `TracePlanPayload` step with `summaryId`, `summaryText`, and `ttsText` so ElevenLabs can speak immediately.
+- Host/webview wiring consumes the structured Trace payload, updating the orb/log while keeping file reveals and narration in sync.
 
 **Still needed**
-- Spin up the JSON-RPC/stdio “Brain” service so heavy indexing/retrieval work is fully off the VS Code thread (blocker for v0 responsiveness).
-- Finish sqlite-vss vector search hookup (f1 currently stubbed) and add graph-based reranking.
-- Build the mini subgraph, walkthrough plan builder, and side-question handler that feed the UI.
-- Integrate the ElevenLabs Agent session (mic/STT/TTS) with our client tools so spoken commands drive `generateTraverse`, `nextStep`, and `answerFollowup` without custom audio piping.
+- Milestone 2.5 webview polish: ASCII orb states, scrollable log, mic/next/restart buttons that mirror the voice loop, plus a manual “index test” button that drives the Brain without agent involvement.
+- Milestone 3 voice loop: Embed the ElevenLabs Agent session, register client-tool handlers (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`), and extend the conversation state machine for temporary `answerFollowup` detours with contract docs for Brain ↔ host ↔ webview ↔ agent.
+- Milestone 4 reliability: add regression tests for indexing/retrieval/trace planning, surface trace logs inside the webview, harden Brain lifecycle for restarts, document env/setup in `README.md`, and dry-run 2–3 repos for latency + narration quality.
 
 ---
 
@@ -91,13 +93,17 @@ sequenceDiagram
     Host-->>Webview: Update orb, controls + trace stack (`logStep: Trace ready`)
     loop Per step
         User->>Webview: “Next” or follow command
-        Webview->>Host: `nextStep` (or `answerFollowup`)
-        Host->>Brain: JSON-RPC call (`nextStep` / `answerFollowup`)
-        Brain->>Brain: Summarize chunk / answer side question
-        Brain-->>Host: Summary text + file/line info
+        Webview->>Host: `nextStep`
         Host->>Editor: `openFile` / `findSymbol`
-        Host-->>Webview: Summary text for narration (`logStep: file + action`)
+        Host-->>Webview: Next summary text for narration (`logStep: file + action`)
         Webview-->>User: ElevenLabs TTS narration
+    end
+    alt Side question (Milestone 3)
+        User->>Webview: “Why this line?”
+        Webview->>Host: `answerFollowup`
+        Host->>Brain: JSON-RPC `answerFollowup` (planned)
+        Brain-->>Host: Side-answer summary + file/line info
+        Host-->>Webview: Narrate transient node
     end
     User->>Webview: “Restart”
     Webview->>Host: `generateTraverse` (restart=true)
@@ -115,6 +121,10 @@ Stored under:
 ```
 
 SQLite tables:
+
+### Refresh strategy
+- `brain/startConversation` triggers indexing only when the workspace starts a new conversation ID; otherwise results are reused to keep the Brain idle.
+- When triggered, `workspaceIndexer` compares file size + `mtime` to skip unchanged files and prunes stale rows across `files`, `symbols`, `chunks`, `relations`, and `embeddings` before writing fresh data.
 
 ### 3.1 `files`
 Stores file-level information.
@@ -216,8 +226,8 @@ Agent setup:
 - Keep API keys scoped to the extension host; do not expose secrets to the webview runtime.
 
 Notes:
-- `sqlite-vss` currently loads successfully, but the actual KNN query code still needs to be implemented (see §6 status note).
-- JSON-RPC/stdio IPC plumbing between the extension host and the Brain service is now part of v0; schedulers should budget time for message definitions (`indexWorkspace`, `retrieve`, `planTrace`, `answerFollowup`) and process management.
+- `sqlite-vss` powers vector lookups today via `vss_search`, and the Brain automatically falls back to a linear scan if the extension is missing so retrieval never hard-fails.
+- JSON-RPC/stdio IPC between the extension host and the Brain worker is live; new UI/voice surfaces should continue to ride the existing `brain/startConversation`, `brain/retrieveSymbols`, and `brain/planTrace` methods + event stream instead of inlining work on the host thread.
 
 ---
 
@@ -293,7 +303,7 @@ If user is currently focused in a file or symbol, graph distance is:
 S = 0.45*f1 + 0.30*f2 + 0.20*f3 + 0.05*f4
 ```
 
-_Status (Nov 2025): scoring pipeline exists in code, but f1 is returning an empty result until sqlite-vss KNN wiring lands. Token/name heuristics (f2/f3) currently drive all hits._
+_Status (Nov 7, 2025): all four signals are active — f1 runs against `sqlite-vss` (with linear fallback), ripgrep and symbol/name heuristics feed f2/f3, and the relations graph powers the f4 boost._ 
 
 ### Seed selection
 
@@ -309,14 +319,14 @@ This is the heart of Traverse.
 
 For each seed symbol:
 
-- 1–2 hops in:
+- 1–2 hops in (implementation clamps via `MAX_GRAPH_DEPTH = 2` and `MAX_BRANCHING = 3`):
   - imports (`imports`)
   - callees (`calls`)
   - callers (reverse calls)
 
 ### 7.2 Prune
 
-Limit to ~10–12 nodes:
+Hard cap of 12 nodes (`MAX_TRACE_NODES = 12`):
 
 - Remove low-scoring symbols  
 - Remove off-topic nodes  
@@ -334,13 +344,12 @@ Sort ties by score.
 
 ### 7.4 Steps
 
-Each step includes:
+Each step includes (per `TracePlanPayload` + `trace.step` stream):
 
-- File path  
-- Symbol  
-- Start line  
-- End line  
-- Summary (generated later)
+- `symbolId`, file path, symbol name, start line, end line  
+- Graph metadata (`depth`, `role` = dependency → seed → dependent → context)  
+- Retrieval score snapshot  
+- Pre-generated summary bundle (`summaryId`, `summaryText`, `ttsText`) so narration can start as soon as the step arrives
 
 ---
 
@@ -361,7 +370,7 @@ Generated on demand using GPT-5-mini.
 
 ### Caching
 
-Summaries saved by `text_hash` to avoid recomputation.
+Summaries saved by `text_hash` in the SQLite `chunk_summaries` table to avoid recomputation + redundant LLM calls.
 
 ### Speech
 
@@ -391,14 +400,14 @@ Summary text is handed to the ElevenLabs Agent, which narrates it immediately vi
    - Orb: thinking → walking
    - Show “Next” and “Restart”
 7. `nextStep` can be triggered by either:
-   - User hitting **Next** (button → host → Brain)
+   - User hitting **Next** (button → host)
    - ElevenLabs agent calling the `nextStep` client tool when the user says “next”
 8. On each `nextStep`:
-   - Brain generates summary
+   - Host pulls the next cached `TracePlanPayload` step (already summarized)
    - Host opens file + jumps to line
    - Host returns the summary text to the agent so it can narrate via TTS
    - `logStep` records what happened in the scrollback
-9. If the user asks a side question, the agent calls `answerFollowup`; the Brain injects a temporary step, the agent narrates it, and the traversal resumes.
+9. If the user asks a side question, the agent calls `answerFollowup`; once that Brain RPC lands (Milestone 3), it will inject a temporary step, the agent will narrate it, and the traversal will resume.
 10. Continue until steps exhausted, then the UI switches to **FINISHED** and the agent announces completion
 
 ---
@@ -415,7 +424,7 @@ Summary text is handed to the ElevenLabs Agent, which narrates it immediately vi
 
 1. **Conversation session** — Webview boots an ElevenLabs Agent session. The Agent listens for the user, narrates responses, and can call the registered client tools.
 2. **Tool dispatch** — When the Agent calls a tool (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`), the VS Code host executes the matching handler.
-3. **Brain RPC** — Handlers that require reasoning (plan/retrieve/answer) forward JSON-RPC calls to the Brain process (`planTrace`, `nextStep`, `answerFollowup`). File/UI actions (open, scroll, orb state) stay local to the host/webview.
+3. **Brain RPC** — Handlers that require reasoning (plan/retrieve/answer) forward JSON-RPC calls to the Brain process (`brain/startConversation`, `brain/planTrace`; `answerFollowup` will join once implemented). File/UI actions (open, scroll, orb state) stay local to the host/webview.
 4. **Streaming events** — The Brain emits progress (`index.progress`, `trace.ready`, `trace.step`, `trace.done`). The host fans those events out to:
    - The webview (update orb, log, controls)
    - The ElevenLabs Agent (provide textual narration payloads)

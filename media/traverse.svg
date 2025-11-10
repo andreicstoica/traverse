@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+     viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+
+  <!-- Trail -->
+  <path d="M6 17c4-4 8-4 12-10" />
+
+  <!-- Start diamond -->
+  <rect x="4" y="15" width="4" height="4" transform="rotate(45 6 17)"
+        fill="none" stroke="currentColor" />
+
+  <!-- End X -->
+  <g transform="translate(18 7)">
+    <path d="M-2 -2 L2 2" />
+    <path d="M2 -2 L-2 2" />
+  </g>
+
+</svg>

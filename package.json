@@ -9,7 +9,6 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
@@ -17,8 +16,27 @@
         "command": "traverse.helloWorld",
         "title": "Hello World"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "traverseViewContainer",
+          "title": "Traverse",
+          "icon": "media/traverse.svg"
+        }
+      ]
+    },
+    "views": {
+      "traverseViewContainer": [
+        {
+          "type": "webview",
+          "id": "traverse.sidebar",
+          "name": "Traverse"
+        }
+      ]
+    }
   },
+  "activationEvents": [],
   "scripts": {
     "vscode:prepublish": "pnpm run package",
     "compile": "pnpm run check-types && pnpm run lint && node esbuild.js",

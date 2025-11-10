@@ -1,0 +1,209 @@
+:root {
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	font-weight: var(--vscode-font-weight);
+	line-height: var(--vscode-line-height);
+	color: var(--vscode-foreground);
+	background-color: var(--vscode-sideBar-background, #1e1e1e);
+}
+
+body {
+	margin: 0;
+	background-color: inherit;
+}
+
+.traverse {
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+	padding: 1rem;
+	min-height: 100vh;
+	box-sizing: border-box;
+}
+
+.traverse__header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.traverse__header h1 {
+	margin: 0;
+	font-size: 1.1rem;
+	font-weight: 600;
+}
+
+.traverse__workspace {
+	margin: 0;
+	font-size: 1rem;
+	color: var(--vscode-descriptionForeground);
+}
+
+.traverse__orb {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 0.75rem 1rem;
+	border-radius: 0.75rem;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-editorWidget-border, rgba(255, 255, 255, 0.08));
+}
+
+.orb {
+	width: 100%;
+	min-height: 220px;
+	margin: 0;
+	padding: 1rem;
+	font-family: 'Menlo', 'Consolas', monospace;
+	font-size: 1rem;
+	line-height: 1.2;
+	white-space: pre;
+	text-align: center;
+	border-radius: 1rem;
+	background: rgba(255, 255, 255, 0.02);
+	border: 1px dashed rgba(255, 255, 255, 0.1);
+	animation: orbFloat 4s ease-in-out infinite;
+}
+
+.orb[data-orb-state='thinking'] {
+	animation-duration: 2.5s;
+}
+
+.orb[data-orb-state='speaking'] {
+	animation-duration: 1.8s;
+}
+
+.orb[data-orb-state='walking'] {
+	animation-duration: 1.5s;
+}
+
+@keyframes orbFloat {
+	0% {
+		transform: translateY(0);
+	}
+	50% {
+		transform: translateY(-10px);
+	}
+	100% {
+		transform: translateY(0);
+	}
+}
+
+.traverse__status {
+	margin: 0;
+	font-size: 0.95rem;
+	font-weight: 500;
+}
+
+.traverse__meta {
+	margin: 0;
+	font-size: 0.8rem;
+	color: var(--vscode-descriptionForeground);
+}
+
+.traverse__controls {
+	display: flex;
+	gap: 0.5rem;
+}
+
+.traverse__btn {
+	appearance: none;
+	border: 1px solid var(--vscode-button-border, transparent);
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-foreground);
+	border-radius: 999px;
+	padding: 0.45rem 1.1rem;
+	font: inherit;
+	cursor: pointer;
+	transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.traverse__btn:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.traverse__btn--primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.traverse__btn--ghost {
+	background: transparent;
+	border-color: rgba(255, 255, 255, 0.15);
+	color: inherit;
+}
+
+.traverse__btn--sm {
+	font-size: 0.75rem;
+	padding: 0.25rem 0.75rem;
+}
+
+.traverse__log {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	flex: 1;
+	min-height: 200px;
+	border-radius: 0.75rem;
+	background: var(--vscode-editor-background);
+	border: 1px solid var(--vscode-editorWidget-border, rgba(255, 255, 255, 0.08));
+	padding: 0.75rem;
+}
+
+.traverse__logHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin: 0;
+}
+
+.traverse__logHeader h2 {
+	margin: 0;
+	font-size: 0.95rem;
+}
+
+.traverse__logEntries {
+	flex: 1;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+}
+
+.traverse__logEntry {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 0.5rem;
+	font-size: 0.85rem;
+	padding-bottom: 0.35rem;
+	border-bottom: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.traverse__logEntry:last-of-type {
+	border-bottom: none;
+	padding-bottom: 0;
+}
+
+.traverse__logTime {
+	font-size: 0.7rem;
+	color: var(--vscode-descriptionForeground);
+}
+
+.traverse__logEmpty {
+	margin: 0;
+	font-size: 0.8rem;
+	color: var(--vscode-descriptionForeground);
+	text-align: center;
+	width: 100%;
+}
+
+.is-empty .traverse__logEntry {
+	display: none;
+}
+
+[hidden] {
+	display: none !important;
+}
