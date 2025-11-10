@@ -24,9 +24,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	console.log('Traverse extension activated');
 
 	brainClient = new BrainClient(context.extensionPath);
-	await brainClient.initialize();
 	const orbPanel = new OrbPanel(context.extensionUri);
 	registerSidebarView(context, { getConversationManager });
+	await brainClient.initialize();
 
 	const disposable = vscode.commands.registerCommand('traverse.helloWorld', async () => {
 		const workspaceFolders = vscode.workspace.workspaceFolders;

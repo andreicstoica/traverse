@@ -44,7 +44,7 @@ export class BrainWorker {
     }
 
     start(): void {
-        console.log('[BrainWorker] started');
+        console.error('[BrainWorker] started');
     }
 
     private getDatabase(workspaceRoot: string): DatabaseType {

@@ -36,6 +36,7 @@
     "views": {
       "traverseViewContainer": [
         {
+          "type": "webview",
           "id": "traverse.sidebar",
           "name": "Traverse Sidebar"
         }
