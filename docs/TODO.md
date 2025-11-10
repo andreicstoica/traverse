@@ -24,9 +24,9 @@ Use it to track milestone progress and unblock v0 launch.
   - Brain RPC `planTrace` returns the structured payload (`TracePlanPayload`), and the worker streams JSON-serializable `TraceStepEvent`s that already include `summaryId`, `summaryText`, and `ttsText` for ElevenLabs + UI consumption.
 
 ## Milestone 2.5 - Webview - Visual UI
-- [ ] Create ASCII orb component that reflacts the states of `idle` `planning` `traversing` etc.
-- [ ] Create a log small scrollable window on the UI that takes in tool calls, etc. to show user what is happening
-- [ ] Create buttons that pair with voice controls for the conversation AI agent -> mic button to start a new session, next button when going through a traverse, and restart when at the end of a traverse.
+- [x] Create ASCII orb component that reflects the states of `idle` `planning` `traversing` etc. (multi-line art + float motion driven by `sidebar/state`).
+- [x] Create a log small scrollable window on the UI that takes in tool calls, etc. to show user what is happening.
+- [x] Create buttons that pair with voice controls for the conversation AI agent -> mic button to start a new session, next button when going through a traverse, and restart when at the end of a traverse.
 - [ ] Hook up the UI to be able to index the existing directory without Agent participation (as a test), single test button at the bottom that just runs indexing with status messages in the scrollable log view. 
 
 ## Milestone 3 — Voice Agent Loop + UI Wiring
