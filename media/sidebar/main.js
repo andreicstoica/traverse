@@ -66,7 +66,7 @@ const elements = {
 let currentState = UIState.HOME_IDLE;
 let orbState = 'idle';
 let totalSteps = 0;
-let lastPrompt = '';
+let sessionActive = false;
 
 const ensureElement = (el, id) => {
 	if (!el) {
@@ -78,14 +78,16 @@ const ensureElement = (el, id) => {
 Object.entries(elements).forEach(([key, value]) => ensureElement(value, key));
 
 elements.micButton.addEventListener('click', () => {
-	const fallbackPrompt = lastPrompt || 'Walk me through authentication';
-	const question = window.prompt('What should Traverse explore?', fallbackPrompt);
-	if (!question) {
+	if (sessionActive) {
+		endSession();
 		return;
 	}
-	lastPrompt = question;
-	setState(UIState.BUILDING_TRACE, 'Sending question…');
-	vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+	if (currentState !== UIState.HOME_IDLE) {
+		appendLog('[Mic] Restarting conversation for a new question.');
+		vscode.postMessage({ type: 'restart' });
+		setState(UIState.HOME_IDLE, 'Restarting conversation…');
+	}
+	startSession();
 });
 
 elements.nextButton.addEventListener('click', () => {
@@ -139,10 +141,19 @@ window.addEventListener('message', event => {
 				handleStep(payload.step, payload.isLast);
 			}
 			break;
+		case 'sidebar/question':
+			handleConversationQuestion(payload?.question);
+			break;
+		case 'sidebar/voiceStatus':
+			handleVoiceStatus(payload);
+			break;
 		case 'sidebar/error':
+			sessionActive = false;
+			elements.micButton.textContent = 'Mic';
 			elements.status.textContent = payload?.message ?? 'Something went wrong.';
 			setOrb('idle');
 			setState(UIState.HOME_IDLE);
+			updateControls();
 			break;
 		default:
 			break;
@@ -156,6 +167,30 @@ function handleStep(step, isLast) {
 	if (isLast) {
 		setState(UIState.FINISHED, 'Walkthrough finished.');
 	}
+}
+
+function startSession() {
+	sessionActive = true;
+	elements.micButton.textContent = 'Hang Up';
+	setOrb('speaking');
+	setState(UIState.SPEAKING, 'Listening…');
+	appendLog('[Mic] Listening…');
+	vscode.postMessage({ type: 'voice/start' });
+	updateControls();
+}
+
+function endSession() {
+	sessionActive = false;
+	elements.micButton.textContent = 'Mic';
+	vscode.postMessage({ type: 'voice/stop' });
+	const wasActive = currentState !== UIState.HOME_IDLE;
+	setOrb('idle');
+	setState(UIState.HOME_IDLE, 'Session ended.');
+	appendLog('[Mic] Session ended.');
+	if (wasActive) {
+		vscode.postMessage({ type: 'restart' });
+	}
+	updateControls();
 }
 
 function appendLog(entry, timestamp) {
@@ -176,6 +211,29 @@ function appendLog(entry, timestamp) {
 	container.scrollTop = container.scrollHeight;
 }
 
+function handleVoiceStatus(payload) {
+	switch (payload?.state) {
+		case 'error':
+			sessionActive = false;
+			elements.micButton.textContent = 'Mic';
+			setOrb('idle');
+			setState(UIState.HOME_IDLE, payload?.message ?? 'Voice session error.');
+			updateControls();
+			break;
+		case 'stopped':
+			sessionActive = false;
+			elements.micButton.textContent = 'Mic';
+			updateControls();
+			break;
+		case 'started':
+			sessionActive = true;
+			updateControls();
+			break;
+		default:
+			break;
+	}
+}
+
 function setState(state, statusText) {
 	currentState = state;
 	elements.root.dataset.state = state;
@@ -194,9 +252,29 @@ function setOrb(mode) {
 function updateControls() {
 	const isWalking = currentState === UIState.WALKING;
 	const showRestart = currentState === UIState.WALKING || currentState === UIState.FINISHED;
-	elements.micButton.disabled = currentState === UIState.BUILDING_TRACE;
+	const isBuilding = currentState === UIState.BUILDING_TRACE;
+	elements.micButton.disabled = isBuilding && !sessionActive;
 	elements.nextButton.hidden = !isWalking;
 	elements.restartButton.hidden = !showRestart;
+	if (currentState !== UIState.BUILDING_TRACE && !sessionActive) {
+		elements.micButton.textContent = 'Mic';
+	}
+}
+
+function handleConversationQuestion(question) {
+	if (!question) {
+		return;
+	}
+	if (sessionActive) {
+		sessionActive = false;
+		elements.micButton.textContent = 'Mic';
+		vscode.postMessage({ type: 'voice/stop' });
+	}
+	setOrb('thinking');
+	setState(UIState.BUILDING_TRACE, `Building trace for “${question}”…`);
+	appendLog(`[Tutor] Exploring: ${question}`);
+	vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+	updateControls();
 }
 
 updateControls();

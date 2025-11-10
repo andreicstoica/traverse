@@ -15,6 +15,11 @@ export class BrainClient {
     private worker: ChildProcessWithoutNullStreams | null = null;
     private connection: JsonRpcPeer | null = null;
     private initialization: Promise<void> | null = null;
+    private readonly traceReadyEmitter = new vscode.EventEmitter<TraceReadyEvent>();
+    private readonly traceStepEmitter = new vscode.EventEmitter<TraceStepEvent>();
+
+    readonly onTraceReady = this.traceReadyEmitter.event;
+    readonly onTraceStep = this.traceStepEmitter.event;
 
     constructor(private readonly extensionPath: string) {}
 
@@ -64,6 +69,8 @@ export class BrainClient {
     }
 
     dispose(): void {
+        this.traceReadyEmitter.dispose();
+        this.traceStepEmitter.dispose();
         if (this.connection) {
             this.connection.dispose(new Error('Brain client disposed'));
             this.connection = null;
@@ -155,6 +162,7 @@ export class BrainClient {
         console.log(
             `[Brain] trace ready (${params.totalSteps} steps) for ${params.workspaceRoot} / ${params.conversationId}`
         );
+        this.traceReadyEmitter.fire(params);
     }
 
     private handleTraceStep(raw: unknown): void {
@@ -163,5 +171,6 @@ export class BrainClient {
         console.log(
             `[Brain] trace step #${step.stepIndex} — ${step.symbol} (${step.file}:${step.startLine}-${step.endLine})`
         );
+        this.traceStepEmitter.fire(params);
     }
 }

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { ConversationManager } from '../../conversation/conversationManager';
-import type { TracePlanPayload } from '../../types/traverse';
+import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent } from '../../types/traverse';
 
 const viewType = 'traverse.sidebar';
 
@@ -9,13 +9,16 @@ type OrbVisualState = 'idle' | 'thinking' | 'walking' | 'speaking';
 
 interface SidebarDependencies {
 	getConversationManager(workspaceRoot: string): ConversationManager;
+	onTraceReady?: vscode.Event<TraceReadyEvent>;
+	onTraceStep?: vscode.Event<TraceStepEvent>;
+	startVoiceSession?: () => Promise<void>;
+	stopVoiceSession?: () => Promise<void>;
 }
 
 interface GenerateTraverseMessage {
 	type: 'generateTraverse';
 	payload?: {
 		question?: string;
-		forceRestart?: boolean;
 	};
 }
 
@@ -27,11 +30,21 @@ interface NextStepMessage {
 	type: 'nextStep';
 }
 
+interface VoiceStartMessage {
+	type: 'voice/start';
+}
+
+interface VoiceStopMessage {
+	type: 'voice/stop';
+}
+
 type SidebarInboundMessage =
 	| { type: 'sidebar/ready' }
 	| GenerateTraverseMessage
 	| RestartMessage
-	| NextStepMessage;
+	| NextStepMessage
+	| VoiceStartMessage
+	| VoiceStopMessage;
 
 export class SidebarView implements vscode.WebviewViewProvider {
 	private webviewView: vscode.WebviewView | null = null;
@@ -39,8 +52,22 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private currentState: SidebarUIState = 'HOME_IDLE';
 	private orbState: OrbVisualState = 'idle';
 	private currentStepIndex = -1;
+	private currentWorkspaceRoot: string | null = null;
+	private currentConversationId: string | null = null;
+	private readonly disposables: vscode.Disposable[] = [];
 
-	constructor(private readonly context: vscode.ExtensionContext, private readonly deps: SidebarDependencies) { }
+	constructor(private readonly context: vscode.ExtensionContext, private readonly deps: SidebarDependencies) {
+		if (this.deps.onTraceReady) {
+			this.disposables.push(this.deps.onTraceReady(event => this.handleTraceReady(event)));
+		}
+		if (this.deps.onTraceStep) {
+			this.disposables.push(this.deps.onTraceStep(event => this.handleTraceStep(event)));
+		}
+	}
+
+	dispose(): void {
+		this.disposables.forEach(disposable => disposable.dispose());
+	}
 
 	resolveWebviewView(webviewView: vscode.WebviewView) {
 		this.webviewView = webviewView;
@@ -70,6 +97,12 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			case 'restart':
 				void this.handleRestart();
 				break;
+			case 'voice/start':
+				void this.handleVoiceStart();
+				break;
+			case 'voice/stop':
+				void this.handleVoiceStop();
+				break;
 			default:
 				console.warn('[SidebarView] Unknown message from webview', message);
 		}
@@ -86,21 +119,23 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		const question = payload?.question?.trim() || 'Walk me through authentication';
 
 		try {
-			const manager = this.deps.getConversationManager(workspace.uri.fsPath);
-			await manager.beginConversation(!!payload?.forceRestart);
+			const workspaceRoot = workspace.uri.fsPath;
+			const manager = this.deps.getConversationManager(workspaceRoot);
+			const conversationId = await manager.beginConversation(false);
 
+			this.currentWorkspaceRoot = workspaceRoot;
+			this.currentConversationId = conversationId;
 			this.currentPlan = null;
 			this.currentStepIndex = -1;
 			this.postState('BUILDING_TRACE', { orb: 'thinking', status: `Building trace for “${question}”…` });
-			this.appendLog(`Request: ${question}`);
+			this.appendLog(`[Mic] Question: ${question}`);
+			this.postTraceOverview({ question, totalSteps: 0 });
 
 			const plan = await manager.planTrace(question);
 			this.currentPlan = plan;
 
 			this.postTraceOverview(plan);
 			this.postState('WALKING', { orb: 'walking', status: `Trace ready — ${plan.totalSteps} steps.` });
-			this.appendLog(`Trace ready with ${plan.totalSteps} steps.`);
-			this.advanceStep();
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Traverse error: ${message}`);
@@ -135,7 +170,9 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		if (workspace) {
 			try {
 				const manager = this.deps.getConversationManager(workspace.uri.fsPath);
-				await manager.beginConversation(true);
+				const conversationId = await manager.beginConversation(true);
+				this.currentWorkspaceRoot = workspace.uri.fsPath;
+				this.currentConversationId = conversationId;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				console.warn('[SidebarView] restart failed to reset conversation', message);
@@ -145,6 +182,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		this.currentPlan = null;
 		this.currentStepIndex = -1;
 		this.postState('HOME_IDLE', { orb: 'idle', status: 'Restarted. Ready when you are.' });
+		this.appendLog('[System] Session restarted.');
 	}
 
 	private postInit(): void {
@@ -156,7 +194,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		});
 	}
 
-	private postTraceOverview(plan: TracePlanPayload): void {
+	private postTraceOverview(plan: Pick<TracePlanPayload, 'question' | 'totalSteps'>): void {
 		this.postWebviewMessage('sidebar/trace', {
 			question: plan.question,
 			totalSteps: plan.totalSteps,
@@ -174,6 +212,66 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			orb: this.orbState,
 			status: overrides?.status,
 		});
+	}
+
+	private handleTraceReady(event: TraceReadyEvent): void {
+		if (!this.isEventForActiveConversation(event)) {
+			return;
+		}
+		this.appendLog(`[Brain] Trace ready with ${event.totalSteps} steps.`);
+		this.postTraceOverview({ question: event.question, totalSteps: event.totalSteps });
+		if (this.currentState !== 'WALKING') {
+			this.postState('WALKING', { orb: 'walking', status: `Trace ready — ${event.totalSteps} steps.` });
+		}
+	}
+
+	private handleTraceStep(event: TraceStepEvent): void {
+		if (!this.isEventForActiveConversation(event)) {
+			return;
+		}
+		const { step } = event;
+		this.appendLog(`[Brain] Step ${step.stepIndex + 1}: ${step.summaryText}`);
+	}
+
+	private async handleVoiceStart(): Promise<void> {
+		if (!this.deps.startVoiceSession) {
+			return;
+		}
+		try {
+			await this.deps.startVoiceSession();
+			this.appendLog('[Voice] ElevenLabs agent session started.');
+			this.postWebviewMessage('sidebar/voiceStatus', { state: 'started' });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.error('[SidebarView] Failed to start voice session', message);
+			this.appendLog(`[Voice] Failed to start session: ${message}`);
+			this.postWebviewMessage('sidebar/voiceStatus', { state: 'error', message });
+		}
+	}
+
+	private async handleVoiceStop(): Promise<void> {
+		if (!this.deps.stopVoiceSession) {
+			return;
+		}
+		try {
+			await this.deps.stopVoiceSession();
+			this.appendLog('[Voice] ElevenLabs agent session stopped.');
+			this.postWebviewMessage('sidebar/voiceStatus', { state: 'stopped' });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.error('[SidebarView] Failed to stop voice session', message);
+			this.appendLog(`[Voice] Failed to stop session: ${message}`);
+			this.postWebviewMessage('sidebar/voiceStatus', { state: 'error', message });
+		}
+	}
+
+	private isEventForActiveConversation(event: { workspaceRoot: string; conversationId: string }): boolean {
+		return (
+			!!this.currentWorkspaceRoot &&
+			!!this.currentConversationId &&
+			event.workspaceRoot === this.currentWorkspaceRoot &&
+			event.conversationId === this.currentConversationId
+		);
 	}
 
 	private appendLog(entry: string): void {
@@ -246,5 +344,6 @@ function getNonce(): string {
 
 export function registerSidebarView(context: vscode.ExtensionContext, deps: SidebarDependencies) {
 	const provider = new SidebarView(context, deps);
+	context.subscriptions.push(provider);
 	context.subscriptions.push(vscode.window.registerWebviewViewProvider(viewType, provider));
 }

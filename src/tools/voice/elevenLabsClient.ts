@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import { ElevenLabsClient } from 'elevenlabs';
 
 /*
@@ -43,13 +44,36 @@ export interface RealtimeSession {
     close(): void;
 }
 
+class StubRealtimeSession implements RealtimeSession {
+    private readonly transcriptEmitter = new EventEmitter();
+    private readonly audioEmitter = new EventEmitter();
+
+    sendAudio(audio: Buffer): void {
+        console.debug('[VoiceStub] sendAudio called with bytes:', audio.length);
+    }
+
+    onTranscript(callback: (text: string) => void): void {
+        this.transcriptEmitter.on('transcript', callback);
+    }
+
+    onAudio(callback: (audio: Buffer) => void): void {
+        this.audioEmitter.on('audio', callback);
+    }
+
+    close(): void {
+        this.transcriptEmitter.removeAllListeners();
+        this.audioEmitter.removeAllListeners();
+        console.debug('[VoiceStub] realtime session closed');
+    }
+}
+
 export async function createRealtimeSession(): Promise<RealtimeSession> {
     if (!client) {
         initializeVoice();
     }
 
     // TODO: Implement ElevenLabs Realtime API WebSocket connection
-    // For now, return a stub
-    throw new Error('Realtime session not yet implemented');
+    // For now, return a stub that logs lifecycle events so UI wiring can proceed.
+    console.debug('[VoiceStub] creating realtime ElevenLabs session (stub)');
+    return new StubRealtimeSession();
 }
-

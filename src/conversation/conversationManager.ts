@@ -11,12 +11,12 @@ export class ConversationManager {
         private readonly brainClient: BrainClient
     ) {}
 
-    async beginConversation(forceNew: boolean = false): Promise<void> {
-        if (this.conversationId && !forceNew) {
-            return;
+    async beginConversation(forceNew: boolean = false): Promise<string> {
+        if (!this.conversationId || forceNew) {
+            this.conversationId = randomUUID();
+            await this.brainClient.startConversation(this.workspaceRoot, this.conversationId);
         }
-        this.conversationId = randomUUID();
-        await this.brainClient.startConversation(this.workspaceRoot, this.conversationId);
+        return this.conversationId;
     }
 
     async findRelevantSymbols(query: string, topK: number = 5): Promise<SymbolScore[]> {
@@ -25,16 +25,21 @@ export class ConversationManager {
     }
 
     async planTrace(question: string, topK: number = 5): Promise<TracePlanPayload> {
-        await this.ensureConversation();
-        if (!this.conversationId) {
-            throw new Error('Conversation not initialized');
-        }
-        return this.brainClient.planTrace(this.workspaceRoot, this.conversationId, question, topK);
+        const conversationId = await this.ensureConversation();
+        return this.brainClient.planTrace(this.workspaceRoot, conversationId, question, topK);
     }
 
-    private async ensureConversation(): Promise<void> {
+    getConversationId(): string | null {
+        return this.conversationId;
+    }
+
+    private async ensureConversation(): Promise<string> {
         if (!this.conversationId) {
             await this.beginConversation(false);
         }
+        if (!this.conversationId) {
+            throw new Error('Conversation not initialized');
+        }
+        return this.conversationId;
     }
 }
