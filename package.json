@@ -26,15 +26,20 @@
         }
       ]
     },
-    "views": {
-      "traverseViewContainer": [
-        {
-          "type": "webview",
-          "id": "traverse.sidebar",
-          "name": "Traverse"
-        }
-      ]
-    }
+	"views": {
+		"traverseViewContainer": [
+			{
+				"type": "webview",
+				"id": "traverse.sidebar",
+				"name": "Traverse"
+			},
+			{
+				"type": "webview",
+				"id": "traverse.settings",
+				"name": "Settings"
+			}
+		]
+	}
   },
   "activationEvents": [],
   "scripts": {

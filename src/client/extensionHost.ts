@@ -4,12 +4,15 @@ import { ConversationManager } from '../conversation/conversationManager';
 import { BrainClient } from '../tools/brain/brainClient';
 import { registerSidebarView } from './webview/SidebarView';
 import { VoiceSessionManager } from '../tools/voice/voiceSessionManager';
+import { TraverseSettingsManager } from '../settings/traverseSettings';
+import { registerSettingsView } from './webview/SettingsView';
 
 dotenv.config();
 
 const workspaceManagers = new Map<string, ConversationManager>();
 let brainClient: BrainClient | null = null;
 let voiceManager: VoiceSessionManager | null = null;
+let settingsManager: TraverseSettingsManager | null = null;
 
 function getConversationManager(workspaceRoot: string): ConversationManager {
 	if (!brainClient) {
@@ -24,6 +27,9 @@ function getConversationManager(workspaceRoot: string): ConversationManager {
 export async function activate(context: vscode.ExtensionContext) {
 	console.log('Traverse extension activated');
 
+	settingsManager = new TraverseSettingsManager(context);
+	await settingsManager.initialize();
+
 	brainClient = new BrainClient(context.extensionPath);
 	voiceManager = new VoiceSessionManager();
 	registerSidebarView(context, {
@@ -33,6 +39,9 @@ export async function activate(context: vscode.ExtensionContext) {
 		startVoiceSession: () => voiceManager?.startSession() ?? Promise.resolve(),
 		stopVoiceSession: () => voiceManager?.stopSession() ?? Promise.resolve(),
 	});
+	if (settingsManager) {
+		registerSettingsView(context, settingsManager);
+	}
 	await brainClient.initialize();
 
 	const disposable = vscode.commands.registerCommand('traverse.helloWorld', async () => {
@@ -68,4 +77,6 @@ export function deactivate() {
 	brainClient = null;
 	voiceManager?.dispose();
 	voiceManager = null;
+	settingsManager?.dispose();
+	settingsManager = null;
 }

@@ -1,0 +1,97 @@
+:root {
+	color-scheme: dark;
+	font-family: var(--vscode-font-family, 'Segoe UI', sans-serif);
+	font-size: var(--vscode-font-size, 13px);
+}
+
+body {
+	margin: 0;
+	padding: 0;
+	background: var(--vscode-sideBar-background);
+	color: var(--vscode-foreground);
+}
+
+.settings {
+	padding: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.settings__header h1 {
+	margin: 0 0 4px;
+	font-size: 1.2rem;
+}
+
+.settings__header p {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.settings__form {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.settings__form section {
+	border: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(255, 255, 255, 0.1));
+	border-radius: 6px;
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.settings__form h2 {
+	margin: 0;
+	font-size: 1rem;
+}
+
+label {
+	display: flex;
+	flex-direction: column;
+	font-size: 0.85rem;
+	gap: 4px;
+}
+
+input[type='text'],
+input[type='password'] {
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border, rgba(255, 255, 255, 0.1));
+	border-radius: 4px;
+	padding: 6px 8px;
+}
+
+.settings__actions {
+	display: flex;
+	justify-content: flex-end;
+}
+
+button[type='submit'] {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border: none;
+	border-radius: 4px;
+	padding: 6px 16px;
+	cursor: pointer;
+}
+
+button[type='submit']:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.settings__status {
+	min-height: 1em;
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.settings__status[data-tone='success'] {
+	color: var(--vscode-testing-iconPassed);
+}
+
+.settings__status[data-tone='error'] {
+	color: var(--vscode-testing-iconFailed);
+}
