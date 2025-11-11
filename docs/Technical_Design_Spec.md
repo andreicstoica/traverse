@@ -60,24 +60,25 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 
 ```
 VS Code Extension
- ├── Webview UI
- │     ├── ASCII Orb (state indicator)
- │     ├── Mic toggle
- │     ├── Next button
- │     ├── Restart button
- │     └── ElevenLabs Agent session (mic/STT/TTS + client tools)
+ ├── Sidebar Webview
+ │     ├── ASCII orb renderer + UI state machine
+ │     ├── Mic / Next / Restart controls
+ │     ├── Log + trace metadata panel
+ │     └── ElevenLabs conversation (browser SDK client tools)
+ ├── Settings Webview
+ │     └── Traverse settings bridge (env + API key helpers)
  ├── Extension Host
- │     ├── File navigation (open, reveal range)
- │     ├── Agent tool handlers (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`)
- │     └── IPC to Brain Process
+ │     ├── ConversationManager (per-workspace session control)
+ │     ├── BrainClient (JSON-RPC bridge + `trace.*` event fan-out)
+ │     ├── VoiceSessionManager (signed URL + lifecycle)
+ │     ├── TraverseSettingsManager (persist settings + secrets)
+ │     └── TODO: Editor navigation (open/reveal)
  └── Brain Process (Node)
-       ├── File Indexer (ts-morph + tree-sitter)
-       ├── Ripgrep integration
-       ├── Local Embedding Engine (llama.cpp / bge-small)
-       ├── SQLite Vector Index (sqlite-vec)
-       ├── Retrieval & Re-ranking (f1–f4)
-       ├── Mini Subgraph Builder
-       └── LLM Summarizer (GPT-5-mini)
+       ├── SQLite cache (`.traverse/index.sqlite`, WAL tuned)
+       ├── Indexer (ts-morph + tree-sitter)
+       ├── Retrieval (ripgrep + embeddings + symbol heuristics)
+       ├── TracePlanner + StepSummaries (GPT-5-mini)
+       └── JSON-RPC event stream (`index.*`, `trace.*`)
 ```
 
 Communication: **JSON-RPC over stdio (v0 requirement)** between the Extension Host and the Brain Process so that all heavy work happens out-of-process.

@@ -26,20 +26,21 @@ All code stays offline. LLM, STT, and TTS can be cloud-based. Index & vectors re
 
 ```
 VS Code Extension
- ├── Webview UI (Orb, Mic, Next, Restart)
- │     └── ElevenLabs Agent session (mic/STT/TTS + client tools) → Extension Host
+ ├── Sidebar Webview (Orb, Mic, Next, Restart, Log)
+ │     ├── ElevenLabs Conversation (browser SDK + client tools)
+ │     └── Voice UI state machine (ASCII orb, log, controls)
  ├── Extension Host (TypeScript)
- │     ├── Editor control (open, reveal line)
- │     ├── Agent tool handlers (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`)
- │     └── IPC with Brain Process (JSON-RPC / stdio)
+ │     ├── ConversationManager (per-workspace session lifecycle)
+ │     ├── BrainClient (JSON-RPC bridge + `trace.*` fan-out)
+ │     ├── VoiceSessionManager (signed URL broker for ElevenLabs)
+ │     ├── TraverseSettingsManager + Settings webview
+ │     └── TODO: Editor control (open document, reveal range)
  └── Brain Process (Node)
-       ├── Indexer (ts-morph, tree-sitter)
-       ├── Ripgrep (BM25-like tokensearch)
-       ├── Embeddings (local-only)
-       ├── SQLite vector DB
-       ├── Retrieval + re-ranking
-       ├── Mini subgraph builder
-       └── Summarization (cloud LLM)
+       ├── SQLite cache (`.traverse/index.sqlite`, WAL tuned)
+       ├── Indexer (ts-morph + tree-sitter symbol extraction)
+       ├── Retrieval (hybrid f1–f4 scoring + ripgrep fallback)
+       ├── Trace planner (`tracePlanner.ts`) + summary caching
+       └── GPT-5-mini summarizer (`stepSummaries.ts`)
 ```
 
 **Design principles**
@@ -78,36 +79,48 @@ VS Code Extension
 sequenceDiagram
     autonumber
     participant User
-    participant Webview as Webview<br/>+ ElevenLabs Agent + Log
-    participant Host as VS Code Host
-    participant Brain as Brain Process
+    participant UI as Sidebar Webview
+    participant Agent as ElevenLabs Agent<br/>(browser SDK)
+    participant Host as Extension Host
+    participant VoiceMgr as Voice Session Manager
+    participant API as ElevenLabs API
+    participant Brain as Brain Worker
     participant SQLite as SQLite Index
-    participant Editor as VS Code Editor
 
-    User->>Webview: Voice query (“Walk me through auth”)
-    Webview->>Host: `generateTraverse` tool payload (transcript)
-    Host->>Brain: JSON-RPC `planTrace` (question)
-    Brain->>SQLite: Read latest index / embeddings
-    Brain->>Brain: Retrieval (f1–f4) + trace build
-    Brain-->>Host: `trace.ready` + ordered steps
-    Host-->>Webview: Update orb, controls + trace stack (`logStep: Trace ready`)
-    loop Per step
-        User->>Webview: “Next” or follow command
-        Webview->>Host: `nextStep`
-        Host->>Editor: `openFile` / `findSymbol`
-        Host-->>Webview: Next summary text for narration (`logStep: file + action`)
-        Webview-->>User: ElevenLabs TTS narration
+    User->>UI: Tap Mic
+    UI->>Host: `voice/start`
+    Host->>VoiceMgr: startSession()
+    VoiceMgr->>API: request signed URL
+    API-->>VoiceMgr: signed URL + expiry
+    VoiceMgr-->>Host: realtime session descriptor
+    Host-->>UI: deliver session credentials
+    UI->>Agent: startSession(signedUrl, client tools)
+    Agent-->>UI: Connected / Listening
+
+    User->>Agent: Voice question (“Walk me through auth”)
+    Agent->>UI: clientTool.generateTraverse(question)
+    UI->>Host: `generateTraverse` (question)
+    Host->>Brain: `brain/startConversation` (if new ID)
+    Brain->>SQLite: diff + refresh index
+    Brain-->>Host: `index.ready`
+    Host->>Brain: `brain/planTrace` (question)
+    Brain->>SQLite: hybrid retrieval + trace build
+    Brain-->>Host: `trace.ready` (steps metadata)
+    Brain-->>Host: `trace.step` (stream summaries)
+    Host-->>UI: update orb/log + cache plan
+
+    loop Advance steps
+        alt Voice says “next”
+            Agent->>UI: clientTool.nextStep()
+        else Button press
+            User->>UI: Click Next
+        end
+        UI->>Host: `nextStep`
+        Host-->>UI: step payload (summary, file span)
     end
-    alt Side question (Milestone 3)
-        User->>Webview: “Why this line?”
-        Webview->>Host: `answerFollowup`
-        Host->>Brain: JSON-RPC `answerFollowup` (planned)
-        Brain-->>Host: Side-answer summary + file/line info
-        Host-->>Webview: Narrate transient node
-    end
-    User->>Webview: “Restart”
-    Webview->>Host: `generateTraverse` (restart=true)
-    Host->>Brain: Cancel prior trace, re-run indexing if files changed
+
+    UI->>Host: `restart`
+    Host->>Brain: swap conversation ID, reset trace
 ```
 
 ---

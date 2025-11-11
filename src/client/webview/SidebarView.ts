@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { ConversationManager } from '../../conversation/conversationManager';
 import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent } from '../../types/traverse';
+import type { ElevenLabsRealtimeSession } from '../../tools/voice/elevenLabsClient';
 
 const viewType = 'traverse.sidebar';
 
@@ -11,7 +12,7 @@ interface SidebarDependencies {
 	getConversationManager(workspaceRoot: string): ConversationManager;
 	onTraceReady?: vscode.Event<TraceReadyEvent>;
 	onTraceStep?: vscode.Event<TraceStepEvent>;
-	startVoiceSession?: () => Promise<void>;
+	startVoiceSession?: () => Promise<ElevenLabsRealtimeSession | void>;
 	stopVoiceSession?: () => Promise<void>;
 }
 
@@ -38,13 +39,19 @@ interface VoiceStopMessage {
 	type: 'voice/stop';
 }
 
+interface VoiceErrorMessage {
+	type: 'voice/error';
+	payload?: { message?: string };
+}
+
 type SidebarInboundMessage =
 	| { type: 'sidebar/ready' }
 	| GenerateTraverseMessage
 	| RestartMessage
 	| NextStepMessage
 	| VoiceStartMessage
-	| VoiceStopMessage;
+	| VoiceStopMessage
+	| VoiceErrorMessage;
 
 export class SidebarView implements vscode.WebviewViewProvider {
 	private webviewView: vscode.WebviewView | null = null;
@@ -102,6 +109,9 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				break;
 			case 'voice/stop':
 				void this.handleVoiceStop();
+				break;
+			case 'voice/error':
+				this.handleVoiceRuntimeError(message.payload?.message);
 				break;
 			default:
 				console.warn('[SidebarView] Unknown message from webview', message);
@@ -238,8 +248,11 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			return;
 		}
 		try {
-			await this.deps.startVoiceSession();
-			this.appendLog('[Voice] ElevenLabs agent session started.');
+			const session = await this.deps.startVoiceSession();
+			if (session) {
+				this.postWebviewMessage('sidebar/voiceSession', { session });
+			}
+			this.appendLog('[Voice] ElevenLabs agent session initialized.');
 			this.postWebviewMessage('sidebar/voiceStatus', { state: 'started' });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -253,10 +266,10 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		if (!this.deps.stopVoiceSession) {
 			return;
 		}
-		try {
-			await this.deps.stopVoiceSession();
-			this.appendLog('[Voice] ElevenLabs agent session stopped.');
-			this.postWebviewMessage('sidebar/voiceStatus', { state: 'stopped' });
+			try {
+				await this.deps.stopVoiceSession();
+				this.appendLog('[Voice] Voice session stopped.');
+				this.postWebviewMessage('sidebar/voiceStatus', { state: 'stopped' });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			console.error('[SidebarView] Failed to stop voice session', message);
@@ -279,6 +292,12 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		this.postWebviewMessage('sidebar/log', { entry, timestamp });
 	}
 
+	private handleVoiceRuntimeError(message?: string): void {
+		const details = message ?? 'Realtime voice session reported an error.';
+		this.appendLog(`[Voice] ${details}`);
+		this.postWebviewMessage('sidebar/voiceStatus', { state: 'error', message: details });
+	}
+
 	private postWebviewMessage(type: string, payload?: unknown): void {
 		if (!this.webviewView) {
 			return;
@@ -294,13 +313,19 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private getHtml(webview: vscode.Webview): string {
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'main.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'styles.css'));
+		const livekitUri = webview.asWebviewUri(
+			vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'livekit-client.umd.js')
+		);
+		const elevenUri = webview.asWebviewUri(
+			vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'elevenlabs-client.umd.js')
+		);
 		const nonce = getNonce();
 
 		return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource};" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource}; connect-src ${webview.cspSource} https://api.elevenlabs.io https://*.elevenlabs.io https://*.livekit.cloud wss://api.elevenlabs.io wss://*.elevenlabs.io wss://*.livekit.cloud; media-src ${webview.cspSource} blob:;" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="${styleUri}">
 <title>Traverse Sidebar</title>
@@ -332,6 +357,8 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			</div>
 		</section>
 	</div>
+	<script nonce="${nonce}" src="${livekitUri}"></script>
+	<script nonce="${nonce}" src="${elevenUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

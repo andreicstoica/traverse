@@ -31,7 +31,7 @@ export class TraverseSettingsManager {
 
 	readonly onDidChange = this.changeEmitter.event;
 
-	constructor(private readonly context: vscode.ExtensionContext) {}
+	constructor(private readonly context: vscode.ExtensionContext) { }
 
 	async initialize(): Promise<TraverseSettings> {
 		this.current = await this.loadSettings();
@@ -90,7 +90,9 @@ export class TraverseSettingsManager {
 		process.env.OPENAI_API_KEY = settings.openaiApiKey || '';
 		process.env.ELEVENLABS_API_KEY = settings.elevenLabsApiKey || '';
 		for (const [key, value] of Object.entries(FIXED_ENV)) {
-			process.env[key] = value;
+			if (!process.env[key]) {
+				process.env[key] = value;
+			}
 		}
 	}
 }

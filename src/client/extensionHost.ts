@@ -36,7 +36,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		getConversationManager,
 		onTraceReady: brainClient.onTraceReady,
 		onTraceStep: brainClient.onTraceStep,
-		startVoiceSession: () => voiceManager?.startSession() ?? Promise.resolve(),
+		startVoiceSession: () => voiceManager?.startSession() ?? Promise.resolve(undefined),
 		stopVoiceSession: () => voiceManager?.stopSession() ?? Promise.resolve(),
 	});
 	if (settingsManager) {

@@ -26,20 +26,20 @@
         }
       ]
     },
-	"views": {
-		"traverseViewContainer": [
-			{
-				"type": "webview",
-				"id": "traverse.sidebar",
-				"name": "Traverse"
-			},
-			{
-				"type": "webview",
-				"id": "traverse.settings",
-				"name": "Settings"
-			}
-		]
-	}
+    "views": {
+      "traverseViewContainer": [
+        {
+          "type": "webview",
+          "id": "traverse.sidebar",
+          "name": "Traverse"
+        },
+        {
+          "type": "webview",
+          "id": "traverse.settings",
+          "name": "Settings"
+        }
+      ]
+    }
   },
   "activationEvents": [],
   "scripts": {
@@ -57,31 +57,32 @@
     "test": "vscode-test"
   },
   "dependencies": {
-    "ts-morph": "^24.0.0",
+    "@11labs/client": "^0.2.0",
+    "@xenova/transformers": "^2.17.2",
+    "better-sqlite3": "^11.7.0",
+    "dotenv": "^16.4.5",
+    "elevenlabs": "^1.59.0",
+    "onnxruntime-node": "^1.23.2",
+    "openai": "^4.70.0",
+    "sqlite-vss": "^0.1.2",
     "tree-sitter": "^0.21.0",
     "tree-sitter-typescript": "^0.21.0",
-    "better-sqlite3": "^11.7.0",
-    "sqlite-vss": "^0.1.2",
-    "@xenova/transformers": "^2.17.2",
-    "onnxruntime-node": "^1.23.2",
-    "elevenlabs": "^1.59.0",
-    "ws": "^8.18.3",
-    "openai": "^4.70.0",
-    "dotenv": "^16.4.5"
+    "ts-morph": "^24.0.0",
+    "ws": "^8.18.3"
   },
   "devDependencies": {
-    "@types/vscode": "^1.105.0",
+    "@types/better-sqlite3": "^7.6.11",
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",
+    "@types/vscode": "^1.105.0",
     "@types/ws": "^8.5.13",
-    "@types/better-sqlite3": "^7.6.11",
     "@typescript-eslint/eslint-plugin": "^8.45.0",
     "@typescript-eslint/parser": "^8.45.0",
-    "eslint": "^9.36.0",
-    "esbuild": "^0.25.10",
-    "npm-run-all": "^4.1.5",
-    "typescript": "^5.9.3",
     "@vscode/test-cli": "^0.0.11",
-    "@vscode/test-electron": "^2.5.2"
+    "@vscode/test-electron": "^2.5.2",
+    "esbuild": "^0.25.10",
+    "eslint": "^9.36.0",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^5.9.3"
   }
 }

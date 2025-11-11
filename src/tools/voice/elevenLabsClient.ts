@@ -1,11 +1,4 @@
-import { EventEmitter } from 'events';
 import { ElevenLabsClient } from 'elevenlabs';
-
-/*
-
-I THINK THIS IS NOT CORRECT FOR ELEVEN LABS AGENTS -> REFER TO THEIR DOCS!!! Use context7 if necessary.
-
-*/
 
 let client: ElevenLabsClient | null = null;
 
@@ -36,44 +29,66 @@ export async function textToSpeech(text: string): Promise<Buffer> {
     return Buffer.concat(chunks);
 }
 
-// Realtime WebSocket interface (minimal)
-export interface RealtimeSession {
-    sendAudio(audio: Buffer): void;
-    onTranscript(callback: (text: string) => void): void;
-    onAudio(callback: (audio: Buffer) => void): void;
-    close(): void;
+export interface ElevenLabsRealtimeSession {
+    signedUrl: string;
+    agentId: string;
+    expiresAt?: number;
 }
 
-class StubRealtimeSession implements RealtimeSession {
-    private readonly transcriptEmitter = new EventEmitter();
-    private readonly audioEmitter = new EventEmitter();
-
-    sendAudio(audio: Buffer): void {
-        console.debug('[VoiceStub] sendAudio called with bytes:', audio.length);
-    }
-
-    onTranscript(callback: (text: string) => void): void {
-        this.transcriptEmitter.on('transcript', callback);
-    }
-
-    onAudio(callback: (audio: Buffer) => void): void {
-        this.audioEmitter.on('audio', callback);
-    }
-
-    close(): void {
-        this.transcriptEmitter.removeAllListeners();
-        this.audioEmitter.removeAllListeners();
-        console.debug('[VoiceStub] realtime session closed');
-    }
+interface SignedUrlResponse {
+    signed_url: string;
+    expires_at?: number;
 }
 
-export async function createRealtimeSession(): Promise<RealtimeSession> {
-    if (!client) {
-        initializeVoice();
+export async function createRealtimeSession(): Promise<ElevenLabsRealtimeSession> {
+    const apiKey = process.env.ELEVENLABS_API_KEY;
+    if (!apiKey) {
+        throw new Error('ELEVENLABS_API_KEY is required to start a voice session.');
     }
 
-    // TODO: Implement ElevenLabs Realtime API WebSocket connection
-    // For now, return a stub that logs lifecycle events so UI wiring can proceed.
-    console.debug('[VoiceStub] creating realtime ElevenLabs session (stub)');
-    return new StubRealtimeSession();
+    const agentId = process.env.ELEVENLABS_AGENT_ID;
+    if (!agentId) {
+        throw new Error('ELEVENLABS_AGENT_ID is required to start a voice session.');
+    }
+
+    const url = new URL('https://api.elevenlabs.io/v1/convai/conversation/get-signed-url');
+    url.searchParams.set('agent_id', agentId);
+
+    const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+            'xi-api-key': apiKey,
+        },
+    });
+
+    if (!response.ok) {
+        const message = await safeReadError(response);
+        throw new Error(`Failed to create ElevenLabs session (${response.status}): ${message}`);
+    }
+
+    const payload = (await response.json()) as SignedUrlResponse;
+    if (!payload.signed_url) {
+        throw new Error('ElevenLabs session response did not include a signed URL.');
+    }
+
+    return {
+        signedUrl: payload.signed_url,
+        agentId,
+        expiresAt: payload.expires_at,
+    };
+}
+
+async function safeReadError(response: Response): Promise<string> {
+    try {
+        const data = await response.json();
+        if (typeof data === 'object' && data !== null && 'error' in data) {
+            const err = (data as { error?: { message?: string } }).error?.message;
+            if (err) {
+                return err;
+            }
+        }
+        return JSON.stringify(data);
+    } catch {
+        return response.statusText || 'unknown error';
+    }
 }

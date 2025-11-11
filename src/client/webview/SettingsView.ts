@@ -116,7 +116,7 @@ export class SettingsView implements vscode.WebviewViewProvider {
 		<header class="settings__header">
 			<div>
 				<h1>Traverse Settings</h1>
-				<p>Configure API keys and defaults used by the brain + voice tools.</p>
+				<p>Configure API keys.</p>
 			</div>
 		</header>
 		<form id="settingsForm" class="settings__form">
