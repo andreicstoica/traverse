@@ -30,8 +30,14 @@ Use it to track milestone progress and unblock v0 launch.
 - [ ] Hook up the UI to be able to index the existing directory without Agent participation (as a test), single test button at the bottom that just runs indexing with status messages in the scrollable log view. 
 
 ## Milestone 3 — Voice Agent Loop + UI Wiring
-- [ ] Configure the ElevenLabs agent to own mic/STT flows and expose client tools that the conversation loop can call (`generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, `logStep`).
-- [ ] Register matching client-tool handlers inside the VS Code host/webview bundle so tool calls can trigger UI updates, editor jumps, and Brain RPCs.
+- [ ] Configure the TTS narration pipeline (webview ElevenLabs client or equivalent) so each trace step is spoken automatically even though all user input stays text-based.
+- [ ] Wire the ElevenLabs conversation session to run without `getUserMedia` (text prompts via `sendMessage`/`interrupt`, optional playback delay) so narration stays aligned with editor updates.
+- [ ] Register matching client-tool handlers inside the VS Code host/webview bundle so the autop-run model can call `generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, and `logStep` while it narrates.
+- [ ] Implement hybrid input mode: keep TTS playback in the webview but swap the mic button for a text prompt entry that funnels questions into the traversal flow.
+- [ ] Add UI affordances for the hybrid workflow (text input field, send button, disabled mic icon, status copy explaining TTS-only narration) per the updated plan/spec.
+- [ ] Ensure the host’s `VoiceSessionManager` (or replacement) can request/refresh signed URLs purely for TTS sessions and expose simple start/stop hooks the webview can trigger.
+- [ ] Update `SidebarView` ↔ host messaging so button presses and keyboard submits pass through cleanly regardless of whether narration is active, including the new TTS-only events.
+- [ ] Document the hybrid text + TTS architecture decisions in `docs/Technical_Design_Spec.md` and ensure `docs/MVP_Plan.md` milestones reference the new flow (no STT).
 - [ ] Define TypeScript interfaces + payload schemas for:
   - `generateTraverse` — reruns indexing/embeddings if needed, builds the trace, and returns the ordered stack of steps for traversal.
   - `openFile` — opens a file in VS Code.
@@ -39,8 +45,8 @@ Use it to track milestone progress and unblock v0 launch.
   - `nextStep` — advances to the next node in the traversal stack.
   - `answerFollowup` — injects a transient node that answers a side question, then resumes the previous path.
   - `logStep` — appends a scrollable log entry describing what just happened (which tool call, generated traverse, etc.).
-- [ ] Extend the conversation state machine to support `answerFollowup` interrupts that temporarily pause the walkthrough, render the side response, and resume at the previous step.
-- [ ] Document the Brain ↔ host ↔ webview ↔ ElevenLabs agent contract (tool names, payload schemas, event ordering, retry behavior) so all processes can evolve independently without regressions.
+- [ ] Extend the conversation state machine (host + UI) to differentiate between user text prompts and autoplay narration while still supporting `answerFollowup` interrupts that pause/resume the walkthrough.
+- [ ] Document the Brain ↔ host ↔ webview ↔ TTS narrators contract (tool names, payload schemas, event ordering, retry behavior) including the hybrid text-first fallback so all processes can evolve independently without regressions.
 
 ## Milestone 4 — Launch Polish + Reliability
 - [ ] Add tests for index creation, retrieval ranking, and trace planning against a sample repo.
