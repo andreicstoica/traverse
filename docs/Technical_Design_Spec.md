@@ -22,15 +22,15 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 
 ## 1.1 Current Implementation Snapshot (Nov 10, 2025)
 - **Brain + index:** Repo is split into `client`, `conversation`, `codebase`, and `tools`. The JSON-RPC Brain worker (`brain/startConversation`, `brain/retrieveSymbols`, `brain/planTrace`) keeps the SQLite index (WAL + incremental updates) off the extension thread and emits `index.ready` / `index.error` / `trace.*` so the UI stays responsive.
+- **Worker runtime** — The Brain worker now launches via the system `node` binary (or `TRAVERSE_NODE_RUNTIME` override) before falling back to the VS Code binary, ensuring native modules like `better-sqlite3` use a matching ABI instead of the Electron build.
 - **Retrieval & planning:** Chunk extraction + embeddings flow into SQLite + `sqlite-vss`, ripgrep/token hits and symbol/name heuristics run in parallel, and the relations graph powers reranking before `tracePlanner.ts` expands ≤12 nodes (depth≤2, branching≤3) and orders dependencies → seeds → dependents → context.
 - **Summaries & streaming:** `stepSummaries.ts` caches GPT-5-mini output per `chunks.text_hash`, and `planTrace` streams `trace.ready` + `trace.step` payloads that already include `summaryId`, `summaryText`, and `ttsText` so narration can start immediately.
-- **Voice + UI:** The sidebar webview now implements the ASCII orb, text input/Next/Restart controls, scrollable log, and runtime state machine; it mirrors Brain events, captures Agent transcripts, and posts `generateTraverse` and `nextStep` events back to the host. Voice sessions are initiated for TTS narration only.
+- **Voice + UI:** The sidebar webview now implements the ASCII orb, Ask/Next/Restart controls, scrollable log, runtime state machine, and a diagnostics-only Run Index Test button; it mirrors Brain events and posts `generateTraverse` / `nextStep` events back to the host without ever touching `getUserMedia`.
 - **Settings + secrets:** `TraverseSettingsManager` + the new Settings view store OpenAI/ElevenLabs API keys via VS Code secrets, push them into `process.env` (with defaults for model IDs + index paths), and prompt a window reload so the Brain + voice workers pick up changes without editing `.env`.
-- **Voice session lifecycle:** `VoiceSessionManager` creates ElevenLabs signed URLs when text is submitted, the sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD) to start the Agent conversation for TTS narration, and client tools (`generateTraverse`, `nextStep`, `logStep`) keep the Agent, host, and UI in sync.
+- **Voice session lifecycle:** `VoiceSessionManager` now calls the ElevenLabs text-to-speech REST API per step, returns base64 audio to the host, and the sidebar queues playback so every walkthrough step is narrated automatically with zero realtime session management.
 
 **Remaining focus**
 - Wire the rest of the client tools end-to-end (`openFile`, `findSymbol`, `answerFollowup`) so the Agent can control the editor and handle side questions mid-walkthrough.
-- Build diagnostics (e.g., manual “index test” button) plus README/setup polish that calls out the Settings view requirement.
 - Milestone 4 reliability: regression tests for indexing/retrieval/trace-planning, Brain lifecycle hardening for restart/voice failures, and real-repo dry runs for latency + narration quality.
 
 ---
@@ -67,17 +67,17 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 
 ```
 VS Code Extension
- ├── Sidebar Webview
- │     ├── ASCII orb renderer + UI state machine
- │     ├── Text Input / Next / Restart controls
- │     ├── Log + trace metadata panel
- │     └── ElevenLabs conversation (browser SDK client tools)
+	 ├── Sidebar Webview
+	 │     ├── ASCII orb renderer + UI state machine
+	 │     ├── Ask / Next / Restart controls
+	 │     ├── Log + trace metadata panel + diagnostics button
+	 │     └── Audio playback queue (base64 clips from host)
  ├── Settings Webview
  │     └── Traverse settings bridge (env + API key helpers)
  ├── Extension Host
  │     ├── ConversationManager (per-workspace session control)
  │     ├── BrainClient (JSON-RPC bridge + `trace.*` event fan-out)
- │     ├── VoiceSessionManager (signed URL + lifecycle)
+	 │     ├── VoiceSessionManager (REST TTS + base64 queueing)
  │     ├── TraverseSettingsManager (persist settings + secrets)
  │     └── TODO: Editor navigation (open/reveal)
  └── Brain Process (Node)
@@ -258,17 +258,17 @@ From seeds:
 
 ## 7.4 Live Walkthrough Runtime (Webview ↔ Host ↔ Brain)
 
-1. **Text input / Agent session** – User types a question and presses Enter. The sidebar posts `{ type: 'generateTraverse', question }` to the host.
+1. **Ask control** – The user clicks **Ask**, enters a text prompt, and the sidebar posts `{ type: 'generateTraverse', question }` to the host. No microphone access is requested.
 2. **Host bridge** – The host ensures a `ConversationManager` exists, calls `brain/startConversation` if needed, and posts `BUILDING_TRACE` state updates (`orb: thinking`, status text, log entries) back to the webview.
 3. **Brain processing** – `brain/planTrace` runs retrieval, builds the trace, hydrates summaries, and streams `trace.ready` + `trace.step`. The host fans those events to the webview (orb/log/trace metadata).
-4. **Voice session** – The host's `VoiceSessionManager` fetches an ElevenLabs signed URL (`createRealtimeSession`) and returns `{ signedUrl, agentId }` via `sidebar/voiceSession`. The webview loads the ElevenLabs browser SDK (`@11labs/client` UMD) and calls `Conversation.startSession({ signedUrl, clientTools })` **without** requesting `getUserMedia`, so no microphone stream is required.
-5. **Narration** – The host opens the first step's file/range and shares the summary text with the Agent via `voiceConversation.sendMessage` (optionally after a short delay to keep the editor jump and TTS in sync). The Agent narrates via TTS, and the sidebar logs `[Brain] Step N: …` plus `[Agent]` captions.
-6. **Advancing steps** – `nextStep` messages arrive from the sidebar button. The host iterates through the cached plan (`TracePlanPayload`) without re-querying the Brain, opens files, and shares the step summary with the Agent for narration.
-7. **Follow-up questions** – Users can type follow-up questions in the same text input field at any time. The sidebar both restarts the Brain flow (`generateTraverse`) and forwards the typed text into the active conversation session so the Agent can acknowledge/respond between steps even without STT.
-8. **Logging** – Agent/user transcript messages are appended to the log (prefixed `[Agent]`/`[You]`), `[Brain]` entries document `trace.ready` + each `trace.step`, and `logStep` client tool calls land in the same scrollback for auditability.
+4. **Narration synthesis** – Whenever a step becomes active, the host calls `VoiceSessionManager.narrate(ttsText)` which uses the ElevenLabs REST API to return a base64 audio buffer for that summary.
+5. **Webview playback** – The host posts `sidebar/playAudio` with `{ audioBase64, stepIndex }`. The sidebar queues clips, flips the orb to `speaking`, and plays each narration sequentially; once the queue drains it returns to `WALKING`.
+6. **Advancing steps** – `nextStep` messages arrive from the Next button. The host iterates through the cached plan (`TracePlanPayload`) without re-querying the Brain, opens files/ranges in VS Code, and triggers narration synthesis for the new step.
+7. **Follow-up questions** – Users can ask another question at any time via **Ask**, which restarts the Brain flow (`generateTraverse`). Future Milestone 3 client tools (`answerFollowup`) will pause/resume the traversal instead of restarting.
+8. **Logging** – `[Brain]` entries document `trace.ready` + each `trace.step`, `[Voice]` entries describe narration attempts/results, and `logStep` client tool calls land in the same scrollback for auditability.
 9. **Interruptions** – `answerFollowup` remains a TODO Brain RPC for Milestone 3; once shipped it will pause the traversal pointer, inject the temporary answer, and resume.
-10. **Restart / cleanup** – Clicking Restart posts `restart` to the host, which clears the cached conversation ID + voice session and moves the UI back to `HOME_IDLE` so the user can immediately seed another traversal.
-11. **Recovery** – If the Brain or voice session errors, the host posts `sidebar/voiceStatus=error` / `sidebar/error`, logs the failure, and leaves the sidebar ready for a clean restart without requiring VS Code to reload.
+10. **Restart / cleanup** – Clicking Restart posts `restart` to the host, which clears the cached conversation ID, moves the UI back to `HOME_IDLE`, and drops any queued narration so the user can immediately seed another traversal.
+11. **Recovery** – If the Brain or narration call errors, the host posts `sidebar/error` / `sidebar/indexStatus`, logs the failure, and leaves the sidebar ready for a clean restart without requiring VS Code to reload.
 
 ### 7.5 Client Tool Definitions
 
@@ -283,19 +283,16 @@ From seeds:
 
 # 8. Voice Support
 
-## 8.1 ElevenLabs Agents + Client Tools (Chosen for v0)
-- **Session brokering** — The host's `VoiceSessionManager` calls `createRealtimeSession()` (Node fetch → `https://api.elevenlabs.io/v1/convai/conversation/get-signed-url`) using `ELEVENLABS_API_KEY` + `ELEVENLABS_AGENT_ID`. The resulting signed URL is sent to the webview together with `voiceStatus` updates so the UI can track session state.
-- **Webview runtime** — The sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD bundle) and hands it the signed URL and registered client tools. We do **not** call `getUserMedia`; the session is started without an audio track, and all user input is text. ElevenLabs still handles TTS playback entirely inside the sandbox.
-- **Text prompts + interrupts** — Typed questions, follow-ups, and manual interrupts are forwarded via `voiceConversation.sendMessage` / `interrupt`, so the Agent responds exactly as it would to STT transcripts.
-- **Client tools (current)** — `generateTraverse`, `nextStep`, and `logStep` are wired end-to-end (Agent → webview → host/Brain). `openFile`, `findSymbol`, and `answerFollowup` remain TODO but their names/parameter contracts are reserved in the Agent definition.
-- **Host handlers** — Run inside the VS Code extension where secrets live (post-Settings view). They forward reasoning work to the Brain (`brain/startConversation`, `brain/planTrace`) or manipulate VS Code APIs for editor control (once wired).
-- **Narration pipeline** — The Brain streams `trace.step` with summaries, the host posts those payloads back into the ElevenLabs conversation session (optionally after a short delay to keep editor focus and audio in sync), and the Agent speaks via TTS. Users advance steps by clicking the Next button.
-- **Error handling** — `voice/error` from the webview signals host-visible failures (missing keys, expired signed URL). Restarting triggers cleanup, which clears the cached session server-side and resets the UI.
+## 8.1 ElevenLabs REST TTS (Chosen for v0)
+- **Synthesis calls** — The host's `VoiceSessionManager` invokes `textToSpeech` from the `elevenlabs` Node SDK with `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, and the `ttsText` supplied by `planTrace`. The API responds as a Node stream which is buffered and converted to base64.
+- **Delivery** — Base64 audio is sent to the sidebar via `sidebar/playAudio`. The webview queues and plays clips with a plain `Audio` element, so no vendor SDKs or WebRTC objects are required inside the sandbox.
+- **Controls** — Users drive narration entirely through text (`Ask`, `Next`, `Restart`). There is no concept of a realtime Agent session or microphone state, which keeps the UI focused on walkthroughs.
+- **Client tools** — `generateTraverse`, `nextStep`, and `logStep` remain wired end-to-end (UI → host/Brain). `openFile`, `findSymbol`, and `answerFollowup` are still pending Milestone 3 work.
+- **Error handling** — Failures in the ElevenLabs REST call bubble up through `VoiceSessionManager.narrate`. The host logs `[Voice]` errors, posts `sidebar/error` or `sidebar/indexStatus=error`, and keeps the UI in `HOME_IDLE` so the user can retry.
 
 Packages / config:
-- `@11labs/client` (browser) bundled in the sidebar, plus `elevenlabs` Node SDK for fallback TTS helpers.
-- Agent definition (dashboard) with `generateTraverse`, `nextStep`, `logStep`, `openFile`, `findSymbol`, `answerFollowup` tools defined so the ElevenLabs console UI stays in sync with the code.
-- API keys + Agent ID are pulled from the Traverse Settings view (VS Code secrets), making `.env` optional for daily use.
+- `elevenlabs` Node SDK (already bundled) for REST calls; no browser SDK shipping in the sidebar anymore.
+- API keys + Voice ID continue to come from the Traverse Settings view (VS Code secrets), making `.env` optional for daily use.
 
 ## 8.2 Option B: OpenAI Realtime API (Alternative)
 **Consideration:** OpenAI's Realtime API provides unified STT + TTS via WebSocket:
@@ -327,10 +324,11 @@ Packages / config:
 ## 9.1 Webview Panel
 Minimal UI:
 - Orb  
-- Text Input  
+- Ask button (text prompt)  
 - Next  
 - Restart  
 - Log  
+- Diagnostics button (Run Index Test)  
 
 ## 9.2 Commands
 - `traverse.openPanel`
@@ -408,15 +406,17 @@ Packages:
 - `better-sqlite3` + `sqlite-vec` (extension) or `sqlite-vss` (npm) (vectors)
 - `@xenova/transformers`, `onnxruntime-node` (local embeddings)
 - `ripgrep` binary (token candidates)
-- `elevenlabs` (Node SDK for TTS + session helpers) and `@11labs/client` (browser SDK embedded in the sidebar)
+- `elevenlabs` (Node SDK for TTS synthesis)
 
 Env vars / secrets:
-- `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID`, optional overrides for `ELEVENLABS_MODEL`, `ELEVENLABS_VOICE_ID`
+- `ELEVENLABS_API_KEY`, optional overrides for `ELEVENLABS_MODEL`, `ELEVENLABS_VOICE_ID`
+- `ELEVENLABS_AGENT_ID` (legacy realtime experimentation only; not required for the new REST-only flow)
 - `OPENAI_API_KEY` (summaries)
+- `TRAVERSE_NODE_RUNTIME` (optional absolute path to a preferred Node binary for the Brain worker; defaults to searching for `node` on PATH, then falling back to VS Code’s bundled runtime)
 - Preferred path: use the Traverse Settings view so the extension stores these values in VS Code secrets and reapplies them to `process.env`; `.env` is still honored for local experimentation but is no longer required once settings are saved.
 
 Audio:
-- Use a single consistent format (e.g., PCM16LE 16kHz) across webview↔host↔WS
+- Host converts ElevenLabs responses to base64-encoded MP3 chunks before sending them to the webview for playback via the built-in `Audio` element.
 
 ---
 

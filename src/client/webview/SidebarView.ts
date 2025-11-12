@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { ConversationManager } from '../../conversation/conversationManager';
-import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent } from '../../types/traverse';
+import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent, TraceStepPayload } from '../../types/traverse';
 import type { ElevenLabsRealtimeSession } from '../../tools/voice/elevenLabsClient';
 
 const viewType = 'traverse.sidebar';
@@ -14,6 +14,7 @@ interface SidebarDependencies {
 	onTraceStep?: vscode.Event<TraceStepEvent>;
 	startVoiceSession?: () => Promise<ElevenLabsRealtimeSession | void>;
 	stopVoiceSession?: () => Promise<void>;
+	synthesizeSpeech?: (text: string) => Promise<string | null | undefined>;
 }
 
 interface GenerateTraverseMessage {
@@ -44,6 +45,10 @@ interface VoiceErrorMessage {
 	payload?: { message?: string };
 }
 
+interface IndexTestMessage {
+	type: 'index/test';
+}
+
 type SidebarInboundMessage =
 	| { type: 'sidebar/ready' }
 	| GenerateTraverseMessage
@@ -51,7 +56,8 @@ type SidebarInboundMessage =
 	| NextStepMessage
 	| VoiceStartMessage
 	| VoiceStopMessage
-	| VoiceErrorMessage;
+	| VoiceErrorMessage
+	| IndexTestMessage;
 
 export class SidebarView implements vscode.WebviewViewProvider {
 	private webviewView: vscode.WebviewView | null = null;
@@ -99,7 +105,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				void this.handleGenerateTraverse(message.payload);
 				break;
 			case 'nextStep':
-				this.advanceStep();
+				void this.advanceStep();
 				break;
 			case 'restart':
 				void this.handleRestart();
@@ -112,6 +118,9 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				break;
 			case 'voice/error':
 				this.handleVoiceRuntimeError(message.payload?.message);
+				break;
+			case 'index/test':
+				void this.handleIndexTest();
 				break;
 			default:
 				console.warn('[SidebarView] Unknown message from webview', message);
@@ -138,7 +147,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			this.currentPlan = null;
 			this.currentStepIndex = -1;
 			this.postState('BUILDING_TRACE', { orb: 'thinking', status: `Building trace for “${question}”…` });
-			this.appendLog(`[Mic] Question: ${question}`);
+			this.appendLog(`[Prompt] Question: ${question}`);
 			this.postTraceOverview({ question, totalSteps: 0 });
 
 			const plan = await manager.planTrace(question);
@@ -154,7 +163,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		}
 	}
 
-	private advanceStep(): void {
+	private async advanceStep(): Promise<void> {
 		if (!this.currentPlan) {
 			return;
 		}
@@ -173,6 +182,31 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			step,
 			isLast: this.currentStepIndex >= this.currentPlan.steps.length - 1,
 		});
+		void this.narrateStep(step);
+	}
+
+	private async narrateStep(step: TraceStepPayload): Promise<void> {
+		if (!this.deps.synthesizeSpeech) {
+			return;
+		}
+		const spokenText = (step.ttsText || step.summaryText || '').trim();
+		if (!spokenText) {
+			return;
+		}
+		try {
+			const audioBase64 = await this.deps.synthesizeSpeech(spokenText);
+			if (!audioBase64) {
+				return;
+			}
+			this.postWebviewMessage('sidebar/playAudio', {
+				audioBase64,
+				stepIndex: step.stepIndex,
+			});
+			this.appendLog(`[Voice] Narrating step ${step.stepIndex + 1}.`);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.appendLog(`[Voice] Failed to narrate: ${message}`);
+		}
 	}
 
 	private async handleRestart(): Promise<void> {
@@ -224,6 +258,33 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		});
 	}
 
+	private postIndexStatus(state: 'running' | 'success' | 'error', message: string): void {
+		this.postWebviewMessage('sidebar/indexStatus', { state, message });
+		this.appendLog(`[Diagnostics] ${message}`);
+	}
+
+	private async handleIndexTest(): Promise<void> {
+		const workspace = this.getPrimaryWorkspace();
+		if (!workspace) {
+			this.postIndexStatus('error', 'Open a workspace to run the index test.');
+			vscode.window.showErrorMessage('Traverse needs an open workspace to refresh the index.');
+			return;
+		}
+
+		this.postIndexStatus('running', 'Refreshing index for diagnostics…');
+		try {
+			const manager = this.deps.getConversationManager(workspace.uri.fsPath);
+			const conversationId = await manager.beginConversation(true);
+			this.currentWorkspaceRoot = workspace.uri.fsPath;
+			this.currentConversationId = conversationId;
+			this.postIndexStatus('success', 'Index refresh completed.');
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.postIndexStatus('error', `Index refresh failed: ${message}`);
+			vscode.window.showErrorMessage(`Traverse index diagnostics failed: ${message}`);
+		}
+	}
+
 	private handleTraceReady(event: TraceReadyEvent): void {
 		if (!this.isEventForActiveConversation(event)) {
 			return;
@@ -266,10 +327,10 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		if (!this.deps.stopVoiceSession) {
 			return;
 		}
-			try {
-				await this.deps.stopVoiceSession();
-				this.appendLog('[Voice] Voice session stopped.');
-				this.postWebviewMessage('sidebar/voiceStatus', { state: 'stopped' });
+		try {
+			await this.deps.stopVoiceSession();
+			this.appendLog('[Voice] Voice session stopped.');
+			this.postWebviewMessage('sidebar/voiceStatus', { state: 'stopped' });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			console.error('[SidebarView] Failed to stop voice session', message);
@@ -313,12 +374,6 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private getHtml(webview: vscode.Webview): string {
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'main.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'styles.css'));
-		const livekitUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'livekit-client.umd.js')
-		);
-		const elevenUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'elevenlabs-client.umd.js')
-		);
 		const nonce = getNonce();
 
 		return `<!DOCTYPE html>
@@ -345,7 +400,10 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			<p id="traceMeta" class="traverse__meta">No trace yet.</p>
 		</section>
 		<section class="traverse__controls">
-			<button id="micButton" class="traverse__btn traverse__btn--primary" type="button">Mic</button>
+			<div class="traverse__ask">
+				<input id="questionInput" class="traverse__input" type="text" placeholder="Ask Traverse anything…" aria-label="Question input" />
+				<button id="askButton" class="traverse__btn traverse__btn--primary" type="button">Ask</button>
+			</div>
 			<button id="nextButton" class="traverse__btn" type="button">Next</button>
 		</section>
 		<section class="traverse__log" aria-live="polite">
@@ -356,9 +414,10 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				<p class="traverse__logEmpty">Log updates will appear here.</p>
 			</div>
 		</section>
+		<section class="traverse__diagnostics">
+			<button id="indexButton" class="traverse__btn traverse__btn--ghost traverse__btn--sm" type="button">Run Index Test</button>
+		</section>
 	</div>
-	<script nonce="${nonce}" src="${livekitUri}"></script>
-	<script nonce="${nonce}" src="${elevenUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

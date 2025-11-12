@@ -1,4 +1,4 @@
-import { createRealtimeSession, type ElevenLabsRealtimeSession } from './elevenLabsClient';
+import { createRealtimeSession, textToSpeech, type ElevenLabsRealtimeSession } from './elevenLabsClient';
 
 /**
  * Manages the lifecycle of a single ElevenLabs Agent session.
@@ -30,5 +30,18 @@ export class VoiceSessionManager {
 
 	isActive(): boolean {
 		return this.session !== null;
+	}
+
+	/**
+	 * Generate speech audio for the provided text and return it as a base64 string.
+	 * The caller is responsible for playing the decoded audio inside the webview.
+	 */
+	async narrate(text: string): Promise<string> {
+		const trimmed = text.trim();
+		if (!trimmed) {
+			throw new Error('Cannot narrate empty text.');
+		}
+		const audioBuffer = await textToSpeech(trimmed);
+		return audioBuffer.toString('base64');
 	}
 }

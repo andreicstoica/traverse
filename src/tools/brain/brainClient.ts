@@ -92,56 +92,101 @@ export class BrainClient {
     }
 
     private spawnWorker(): Promise<void> {
+        const workerEntry = path.join(this.extensionPath, 'dist', 'brainWorker.js');
+        const runtimeCandidates = this.getRuntimeCandidates();
+
         return new Promise((resolve, reject) => {
-            const workerEntry = path.join(this.extensionPath, 'dist', 'brainWorker.js');
-            const child = spawn(process.execPath, [workerEntry], {
-                stdio: ['pipe', 'pipe', 'pipe'],
-                env: {
-                    ...process.env,
-                    TRAVERSE_BRAIN: '1',
-                },
-            }) as ChildProcessWithoutNullStreams;
-
-            child.stderr.on('data', (data: Buffer) => {
-                console.error(`[BrainWorker] ${data.toString()}`);
-            });
-
-            child.once('error', (err) => {
-                console.error('[BrainWorker] failed to start', err);
-                if (this.connection) {
-                    this.connection.dispose(err);
+            const trySpawn = (index: number, lastError?: Error): void => {
+                if (index >= runtimeCandidates.length) {
+                    reject(lastError ?? new Error('Unable to start Brain worker runtime'));
+                    return;
                 }
-                this.connection = null;
-                this.worker = null;
-                reject(err);
-            });
 
-            child.once('exit', (code, signal) => {
-                console.error(`[BrainWorker] exited (code=${code} signal=${signal ?? 'none'})`);
-                if (this.connection) {
-                    this.connection.dispose(new Error('Brain worker exited'));
-                }
-                this.connection = null;
-                this.worker = null;
-            });
+                const command = runtimeCandidates[index];
+                const child = spawn(command, [workerEntry], {
+                    stdio: ['pipe', 'pipe', 'pipe'],
+                    env: {
+                        ...process.env,
+                        TRAVERSE_BRAIN: '1',
+                    },
+                }) as ChildProcessWithoutNullStreams;
 
-            const { stdout, stdin } = child;
-            if (!stdout || !stdin) {
-                reject(new Error('Brain worker stdio unavailable'));
-                return;
-            }
+                const handleSpawnError = (error: Error): void => {
+                    child.removeAllListeners();
+                    console.warn(`[BrainWorker] failed to launch with runtime "${command}"`, error);
+                    trySpawn(index + 1, error);
+                };
 
-            const connection = new JsonRpcPeer(stdout, stdin);
-            connection.onNotification('index.ready', (params) => this.handleIndexReady(params));
-            connection.onNotification('index.error', (params) => this.handleIndexError(params));
-            connection.onNotification('trace.ready', (params) => this.handleTraceReady(params));
-            connection.onNotification('trace.step', (params) => this.handleTraceStep(params));
+                child.once('error', handleSpawnError);
+                child.once('spawn', () => {
+                    child.removeListener('error', handleSpawnError);
+                    try {
+                        this.initializeWorkerProcess(child);
+                        console.log(`[BrainWorker] running with runtime "${command}" (pid=${child.pid ?? 'unknown'})`);
+                        resolve();
+                    } catch (error) {
+                        child.kill();
+                        reject(error);
+                    }
+                });
+            };
 
-            this.worker = child;
-            this.connection = connection;
-
-            child.once('spawn', () => resolve());
+            trySpawn(0);
         });
+    }
+
+    private getRuntimeCandidates(): string[] {
+        const configured = process.env.TRAVERSE_NODE_RUNTIME?.trim();
+        const defaults =
+            process.platform === 'win32'
+                ? ['node.exe', 'node']
+                : ['node'];
+
+        const candidates = [
+            configured,
+            ...defaults,
+            process.execPath,
+        ].filter((value, index, self): value is string => Boolean(value) && self.indexOf(value) === index);
+
+        return candidates;
+    }
+
+    private initializeWorkerProcess(child: ChildProcessWithoutNullStreams): void {
+        child.stderr.on('data', (data: Buffer) => {
+            console.error(`[BrainWorker] ${data.toString()}`);
+        });
+
+        child.once('error', (err) => {
+            console.error('[BrainWorker] runtime error', err);
+            if (this.connection) {
+                this.connection.dispose(err);
+            }
+            this.connection = null;
+            this.worker = null;
+        });
+
+        child.once('exit', (code, signal) => {
+            console.error(`[BrainWorker] exited (code=${code} signal=${signal ?? 'none'})`);
+            if (this.connection) {
+                this.connection.dispose(new Error('Brain worker exited'));
+            }
+            this.connection = null;
+            this.worker = null;
+        });
+
+        const { stdout, stdin } = child;
+        if (!stdout || !stdin) {
+            throw new Error('Brain worker stdio unavailable');
+        }
+
+        const connection = new JsonRpcPeer(stdout, stdin);
+        connection.onNotification('index.ready', (params) => this.handleIndexReady(params));
+        connection.onNotification('index.error', (params) => this.handleIndexError(params));
+        connection.onNotification('trace.ready', (params) => this.handleTraceReady(params));
+        connection.onNotification('trace.step', (params) => this.handleTraceStep(params));
+
+        this.worker = child;
+        this.connection = connection;
     }
 
     private handleIndexReady(raw: unknown): void {

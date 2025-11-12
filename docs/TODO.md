@@ -27,17 +27,17 @@ Use it to track milestone progress and unblock v0 launch.
 - [x] Create ASCII orb component that reflects the states of `idle` `planning` `traversing` etc. (multi-line art + float motion driven by `sidebar/state`).
 - [x] Create a log small scrollable window on the UI that takes in tool calls, etc. to show user what is happening.
 - [x] Create buttons that pair with voice controls for the conversation AI agent -> mic button to start a new session, next button when going through a traverse, and restart when at the end of a traverse.
-- [ ] Hook up the UI to be able to index the existing directory without Agent participation (as a test), single test button at the bottom that just runs indexing with status messages in the scrollable log view. 
+- [x] Hook up the UI to be able to index the existing directory without Agent participation (as a test), single test button at the bottom that just runs indexing with status messages in the scrollable log view. 
 
 ## Milestone 3 — Voice Agent Loop + UI Wiring
-- [ ] Configure the TTS narration pipeline (webview ElevenLabs client or equivalent) so each trace step is spoken automatically even though all user input stays text-based.
-- [ ] Wire the ElevenLabs conversation session to run without `getUserMedia` (text prompts via `sendMessage`/`interrupt`, optional playback delay) so narration stays aligned with editor updates.
+- [x] Configure the TTS narration pipeline (webview ElevenLabs client or equivalent) so each trace step is spoken automatically even though all user input stays text-based.
+- [x] Wire the ElevenLabs conversation session to run without `getUserMedia` (text prompts via `sendMessage`/`interrupt`, optional playback delay) so narration stays aligned with editor updates.
 - [ ] Register matching client-tool handlers inside the VS Code host/webview bundle so the autop-run model can call `generateTraverse`, `openFile`, `findSymbol`, `nextStep`, `answerFollowup`, and `logStep` while it narrates.
-- [ ] Implement hybrid input mode: keep TTS playback in the webview but swap the mic button for a text prompt entry that funnels questions into the traversal flow.
-- [ ] Add UI affordances for the hybrid workflow (text input field, send button, disabled mic icon, status copy explaining TTS-only narration) per the updated plan/spec.
+- [x] Implement hybrid input mode: keep TTS playback in the webview but swap the mic button for a text prompt entry that funnels questions into the traversal flow.
+- [x] Add UI affordances for the hybrid workflow (text input field, send button, disabled mic icon, status copy explaining TTS-only narration) per the updated plan/spec.
 - [ ] Ensure the host’s `VoiceSessionManager` (or replacement) can request/refresh signed URLs purely for TTS sessions and expose simple start/stop hooks the webview can trigger.
-- [ ] Update `SidebarView` ↔ host messaging so button presses and keyboard submits pass through cleanly regardless of whether narration is active, including the new TTS-only events.
-- [ ] Document the hybrid text + TTS architecture decisions in `docs/Technical_Design_Spec.md` and ensure `docs/MVP_Plan.md` milestones reference the new flow (no STT).
+- [x] Update `SidebarView` ↔ host messaging so button presses and keyboard submits pass through cleanly regardless of whether narration is active, including the new TTS-only events.
+- [x] Document the hybrid text + TTS architecture decisions in `docs/Technical_Design_Spec.md` and ensure `docs/MVP_Plan.md` milestones reference the new flow (no STT).
 - [ ] Define TypeScript interfaces + payload schemas for:
   - `generateTraverse` — reruns indexing/embeddings if needed, builds the trace, and returns the ordered stack of steps for traversal.
   - `openFile` — opens a file in VS Code.

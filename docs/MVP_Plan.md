@@ -65,12 +65,11 @@ VS Code Extension
 - `tracePlanner.ts` enforces <=12 nodes, depth<=2, branching<=3, orders dependencies → seeds → dependents → context, and streams summaries as it emits walk steps.
 - Step summaries call GPT-5-mini once per `chunks.text_hash`, persist in `chunk_summaries`, and hydrate every `TracePlanPayload` step with `summaryId`, `summaryText`, and `ttsText` so ElevenLabs can speak immediately.
 - Traverse now ships with a dedicated **Settings** view + `TraverseSettingsManager` that stores OpenAI/ElevenLabs keys via VS Code secrets, reapplies them to `process.env`, backfills default model IDs, and prompts the user to reload the window so the Brain picks up changes without editing `.env`.
-- The sidebar webview implements the full ASCII orb UI, text input/next/restart controls, scrollable log, and UI state machine, and it mirrors Brain progress + trace metadata as events stream in.
-- `VoiceSessionManager` exchanges ElevenLabs signed URLs for TTS narration, hands them to the webview, and the ElevenLabs browser SDK now runs entirely inside the sidebar with client tools for `generateTraverse`, `nextStep`, and `logStep`, plus voice state/error reporting back to the host.
+- The sidebar webview implements the full ASCII orb UI, a text-based **Ask** control (no mic), Next/Restart buttons, scrollable log, UI state machine, and now exposes a diagnostic **Run Index Test** button that re-indexes the workspace without involving the Agent while streaming log updates.
+- `VoiceSessionManager` synthesizes each step’s `ttsText` through ElevenLabs without `getUserMedia`, streams the base64 audio back to the host, and the webview queues playback automatically so every `nextStep` is narrated in sync with editor updates.
 
 **Still needed**
 - Milestone 3 voice loop follow-ups: wire `openFile`, `findSymbol`, and `answerFollowup` client tools end-to-end (host handlers + Brain RPC), keep conversation pointers in sync when the Agent barges in, and surface follow-up summaries in the log.
-- Manual “index test” button / diagnostics to poke the Brain without the Agent, so UI regressions are easier to debug.
 - Milestone 4 reliability: regression tests for indexing/retrieval/trace-planning, Brain lifecycle hardening for restart/voice hang-ups, README setup that covers the new Settings view, and dry-runs across 2–3 repos for latency + narration quality.
 
 ---
@@ -82,37 +81,32 @@ sequenceDiagram
     autonumber
     participant User
     participant UI as Sidebar Webview
-    participant Agent as ElevenLabs Agent<br/>(browser SDK)
     participant Host as Extension Host
     participant VoiceMgr as Voice Session Manager
     participant API as ElevenLabs API
     participant Brain as Brain Worker
     participant SQLite as SQLite Index
 
-    User->>UI: Type question + Enter
+    User->>UI: Click Ask + enter question
     UI->>Host: `generateTraverse` (question)
     Host->>Brain: `brain/startConversation` (if new ID)
     Brain->>SQLite: diff + refresh index
     Brain-->>Host: `index.ready`
     Host->>Brain: `brain/planTrace` (question)
     Brain->>SQLite: hybrid retrieval + trace build
-    Brain-->>Host: `trace.ready` (steps metadata)
+    Brain-->>Host: `trace.ready` (+ cached plan)
     Brain-->>Host: `trace.step` (stream summaries)
-    Host->>VoiceMgr: startSession()
-    VoiceMgr->>API: request signed URL
-    API-->>VoiceMgr: signed URL + expiry
-    VoiceMgr-->>Host: realtime session descriptor
-    Host-->>UI: deliver session credentials
-    UI->>Agent: startSession(signedUrl, client tools)
-    Agent-->>UI: Connected / Ready
     Host-->>UI: update orb/log + cache plan
 
     loop Advance steps
         User->>UI: Click Next
         UI->>Host: `nextStep`
         Host-->>UI: step payload (summary, file span)
-        Host->>Agent: Provide summary text for narration
-        Agent-->>UI: Narrates step via TTS
+        Host->>VoiceMgr: synthesize(step.ttsText)
+        VoiceMgr->>API: ElevenLabs text-to-speech
+        API-->>VoiceMgr: audio buffer
+        VoiceMgr-->>Host: base64 audio
+        Host-->>UI: `sidebar/playAudio` (queue narration)
     end
 
     UI->>Host: `restart`

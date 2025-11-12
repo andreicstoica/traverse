@@ -38,6 +38,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		onTraceStep: brainClient.onTraceStep,
 		startVoiceSession: () => voiceManager?.startSession() ?? Promise.resolve(undefined),
 		stopVoiceSession: () => voiceManager?.stopSession() ?? Promise.resolve(),
+		synthesizeSpeech: text => voiceManager?.narrate(text) ?? Promise.resolve(null),
 	});
 	if (settingsManager) {
 		registerSettingsView(context, settingsManager);

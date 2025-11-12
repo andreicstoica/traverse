@@ -11,42 +11,42 @@ const UIState = {
 const ORB_ART = {
 	idle: [
 		'        ______        ',
-		'     .\'        \'.     ',
+		"     .'        '.     ",
 		'   /    (o   o)   \\   ',
 		'  |      ____      |  ',
 		'  |     /    \\     |  ',
 		'   \\    \\____/    /   ',
-		'     \'.        .\'     ',
+		"     '.        .'     ",
 		'        ------        ',
 	].join('\n'),
 	thinking: [
 		'       .-""""-.       ',
-		'    .\'  .::::.  \'.    ',
+		"    .'  .::::.  '.    ",
 		'   /   :::::::   \\   ',
 		'  |   .:::::::.   |  ',
-		'  |   \':::::::\'   |  ',
-		'   \\   \':::::\'   /   ',
-		'    \'.  \':::\'  .\'    ',
+		"  |   ':::::::'   |  ",
+		"   \\   ':::::'   /   ",
+		"    '.  ':::'  .'    ",
 		'       `-....-`       ',
 	].join('\n'),
 	walking: [
 		'      ___====___      ',
-		'   .\'`  //\\\\  `\'.   ',
+		"   .'`  //\\\\  `'.   ",
 		'  /    //  \\\\    \\  ',
 		' |    // () \\\\    | ',
 		' |   //  ()  \\\\   | ',
 		'  \\  \\\\  __  //  /  ',
-		'   \'. \\\\____// .\'   ',
+		"   '. \\\\____// .'   ",
 		'      ---------       ',
 	].join('\n'),
 	speaking: [
 		'      ___====___      ',
-		'   .\'   /\\  /\\   \'.   ',
+		"   .'   /\\  /\\   '.   ",
 		'  /    /  \\/  \\    \\  ',
 		' |    |  ()   |    | ',
 		' |    |   ()  |    | ',
 		'  \\    \\  /\\ /    /  ',
-		'   \'.   \\/  \\/   .\'   ',
+		"   '.   \\/  \\/   .'   ",
 		'      ---------       ',
 	].join('\n'),
 };
@@ -58,37 +58,52 @@ const elements = {
 	status: document.getElementById('status'),
 	traceMeta: document.getElementById('traceMeta'),
 	logEntries: document.getElementById('logEntries'),
-	micButton: document.getElementById('micButton'),
+	askInput: document.getElementById('questionInput'),
+	askButton: document.getElementById('askButton'),
 	nextButton: document.getElementById('nextButton'),
 	restartButton: document.getElementById('restartButton'),
+	indexButton: document.getElementById('indexButton'),
 };
+
+Object.entries(elements).forEach(([key, value]) => {
+	if (!value) {
+		throw new Error(`Traverse sidebar missing #${key}`);
+	}
+});
 
 let currentState = UIState.HOME_IDLE;
 let orbState = 'idle';
 let totalSteps = 0;
-let sessionActive = false;
-let voiceConversation = null;
-let preflightMicStream = null;
-let suppressHostVoiceStop = false;
-let restoreGetUserMedia = null;
+let indexTestRunning = false;
 
-const ensureElement = (el, id) => {
-	if (!el) {
-		throw new Error(`Traverse sidebar missing #${id}`);
+const narrationQueue = [];
+let narrationPlaying = false;
+const narrationAudio = new Audio();
+
+narrationAudio.addEventListener('ended', () => {
+	narrationPlaying = false;
+	playNextNarration();
+});
+
+narrationAudio.addEventListener('error', event => {
+	narrationPlaying = false;
+	appendLog(`[Voice] Playback error: ${event?.message ?? 'unknown error'}`);
+	playNextNarration();
+});
+
+elements.askButton.addEventListener('click', () => {
+	void submitQuestion();
+});
+
+elements.askInput.addEventListener('keydown', event => {
+	if (event.key === 'Enter' && !event.shiftKey && !event.metaKey) {
+		event.preventDefault();
+		void submitQuestion();
 	}
-	return el;
-};
-
-Object.entries(elements).forEach(([key, value]) => ensureElement(value, key));
-
-const ElevenLabsClient = window?.client ?? null;
-
-elements.micButton.addEventListener('click', () => {
-	void handleMicButtonClick();
 });
 
 elements.nextButton.addEventListener('click', () => {
-	if (currentState !== UIState.WALKING) {
+	if (currentState !== UIState.WALKING && currentState !== UIState.SPEAKING) {
 		return;
 	}
 	vscode.postMessage({ type: 'nextStep' });
@@ -96,51 +111,24 @@ elements.nextButton.addEventListener('click', () => {
 
 elements.restartButton.addEventListener('click', () => {
 	vscode.postMessage({ type: 'restart' });
+	setState(UIState.HOME_IDLE, 'Restarted. Ready when you are.');
 });
 
-async function handleMicButtonClick() {
-	logMicDebug('Mic button clicked.', { sessionActive, state: currentState, orbState });
-	await logMicPermissionState('button-press');
-	await logAvailableAudioDevices('button-press');
-	if (sessionActive) {
-		await endSession();
+elements.indexButton.addEventListener('click', () => {
+	if (indexTestRunning) {
 		return;
 	}
-
-	if (currentState !== UIState.HOME_IDLE) {
-		appendLog('[Mic] Restarting conversation for a new question.');
-		vscode.postMessage({ type: 'restart' });
-		setState(UIState.HOME_IDLE, 'Restarting conversation…');
-	}
-
-	try {
-		await ensureMicrophoneStream();
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		logMicDebug('Preflight microphone request failed during button click.', buildErrorDetails(error));
-		notifyVoiceError(message);
-		return;
-	}
-
-	startSession();
-}
+	indexTestRunning = true;
+	elements.indexButton.disabled = true;
+	appendLog('[Diagnostics] Running index test…');
+	vscode.postMessage({ type: 'index/test' });
+});
 
 window.addEventListener('message', event => {
 	const { type, payload } = event.data ?? {};
 	switch (type) {
 		case 'sidebar/init':
-			if (payload.workspaceFolders?.length) {
-				elements.workspace.textContent = payload.workspaceFolders.join(', ');
-			} else {
-				elements.workspace.textContent = 'No workspace';
-			}
-			if (payload.state) {
-				currentState = payload.state;
-				updateControls();
-			}
-			if (payload.orb) {
-				setOrb(payload.orb);
-			}
+			handleInit(payload);
 			break;
 		case 'sidebar/state':
 			if (payload.state) {
@@ -157,8 +145,7 @@ window.addEventListener('message', event => {
 			appendLog(payload.entry, payload.timestamp);
 			break;
 		case 'sidebar/trace':
-			totalSteps = payload.totalSteps ?? 0;
-			elements.traceMeta.textContent = `${payload.question ?? 'Trace'} — ${totalSteps} steps`;
+			handleTraceMeta(payload);
 			break;
 		case 'sidebar/step':
 			if (payload?.step) {
@@ -168,24 +155,65 @@ window.addEventListener('message', event => {
 		case 'sidebar/question':
 			handleConversationQuestion(payload?.question);
 			break;
-	case 'sidebar/voiceStatus':
-		handleVoiceStatus(payload);
-		break;
-	case 'sidebar/voiceSession':
-		void connectElevenLabsVoice(payload?.session);
-		break;
+		case 'sidebar/voiceStatus':
+			// Voice status events may still arrive from the host; surface them as log lines.
+			if (payload?.message) {
+				appendLog(`[Voice] ${payload.message}`);
+			}
+			break;
+		case 'sidebar/playAudio':
+			handleNarration(payload);
+			break;
+		case 'sidebar/indexStatus':
+			handleIndexStatus(payload);
+			break;
 		case 'sidebar/error':
-			sessionActive = false;
-			elements.micButton.textContent = 'Mic';
-			elements.status.textContent = payload?.message ?? 'Something went wrong.';
 			setOrb('idle');
-			setState(UIState.HOME_IDLE);
-			updateControls();
+			setState(UIState.HOME_IDLE, payload?.message ?? 'Something went wrong.');
 			break;
 		default:
 			break;
 	}
 });
+
+function handleInit(payload) {
+	if (payload.workspaceFolders?.length) {
+		elements.workspace.textContent = payload.workspaceFolders.join(', ');
+	} else {
+		elements.workspace.textContent = 'No workspace';
+	}
+	if (payload.state) {
+		currentState = payload.state;
+		updateControls();
+	}
+	if (payload.orb) {
+		setOrb(payload.orb);
+	}
+}
+
+async function submitQuestion() {
+	const question = elements.askInput.value.trim();
+	if (!question) {
+		elements.askInput.focus();
+		return;
+	}
+	if (indexTestRunning) {
+		appendLog('[Prompt] Please wait until indexing finishes.');
+		return;
+	}
+	if (currentState !== UIState.HOME_IDLE) {
+		appendLog('[Prompt] Restarting conversation for a new question.');
+		vscode.postMessage({ type: 'restart' });
+		setState(UIState.HOME_IDLE, 'Restarting conversation…');
+	}
+	handleConversationQuestion(question);
+	elements.askInput.value = '';
+}
+
+function handleTraceMeta(payload) {
+	totalSteps = payload.totalSteps ?? 0;
+	elements.traceMeta.textContent = `${payload.question ?? 'Trace'} — ${totalSteps} steps`;
+}
 
 function handleStep(step, isLast) {
 	const stepNumber = step.stepIndex + 1;
@@ -193,32 +221,81 @@ function handleStep(step, isLast) {
 	elements.status.textContent = step.summaryText;
 	if (isLast) {
 		setState(UIState.FINISHED, 'Walkthrough finished.');
+	} else if (currentState !== UIState.SPEAKING) {
+		setState(UIState.WALKING, 'Ready for the next step.');
 	}
 }
 
-function startSession() {
-	sessionActive = true;
-	elements.micButton.textContent = 'Hang Up';
+function handleConversationQuestion(question) {
+	if (!question) {
+		return;
+	}
+	setOrb('thinking');
+	setState(UIState.BUILDING_TRACE, `Building trace for “${question}”…`);
+	appendLog(`[Prompt] Exploring: ${question}`);
+	vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+}
+
+function handleNarration(payload) {
+	if (!payload?.audioBase64) {
+		return;
+	}
+	narrationQueue.push({
+		base64: payload.audioBase64,
+		stepIndex: payload.stepIndex ?? 0,
+	});
+	appendLog(`[Voice] Queued narration for step ${(payload.stepIndex ?? 0) + 1}.`);
+	if (!narrationPlaying) {
+		playNextNarration();
+	}
+}
+
+function playNextNarration() {
+	if (!narrationQueue.length) {
+		narrationPlaying = false;
+		if (currentState === UIState.SPEAKING) {
+			setState(UIState.WALKING, 'Narration finished.');
+			setOrb('walking');
+		}
+		return;
+	}
+	const next = narrationQueue.shift();
+	narrationPlaying = true;
 	setOrb('speaking');
-	setState(UIState.SPEAKING, 'Connecting to voice agent…');
-	appendLog('[Mic] Connecting to voice agent…');
-	vscode.postMessage({ type: 'voice/start' });
-	updateControls();
+	setState(UIState.SPEAKING, `Narrating step ${next.stepIndex + 1}…`);
+	narrationAudio.src = `data:audio/mpeg;base64,${next.base64}`;
+	narrationAudio
+		.play()
+		.catch(error => {
+			appendLog(`[Voice] Playback failed: ${error?.message ?? error}`);
+			narrationPlaying = false;
+			playNextNarration();
+		});
 }
 
-async function endSession() {
-	sessionActive = false;
-	elements.micButton.textContent = 'Mic';
-	vscode.postMessage({ type: 'voice/stop' });
-	await teardownVoiceConversation();
-	const wasActive = currentState !== UIState.HOME_IDLE;
-	setOrb('idle');
-	setState(UIState.HOME_IDLE, 'Session ended.');
-	appendLog('[Mic] Session ended.');
-	if (wasActive) {
-		vscode.postMessage({ type: 'restart' });
+function handleIndexStatus(payload) {
+	if (!payload) {
+		return;
 	}
-	updateControls();
+	if (payload.state === 'running') {
+		indexTestRunning = true;
+		elements.indexButton.disabled = true;
+		setOrb('thinking');
+		setState(UIState.BUILDING_TRACE, payload.message ?? 'Refreshing index…');
+		if (payload.message) {
+			elements.status.textContent = payload.message;
+		}
+	} else {
+		indexTestRunning = false;
+		elements.indexButton.disabled = false;
+		if (currentState === UIState.BUILDING_TRACE) {
+			setState(UIState.HOME_IDLE, 'Diagnostics finished.');
+			setOrb('idle');
+		}
+		if (payload.message) {
+			elements.status.textContent = payload.message;
+		}
+	}
 }
 
 function appendLog(entry, timestamp) {
@@ -226,128 +303,20 @@ function appendLog(entry, timestamp) {
 		return;
 	}
 	const container = elements.logEntries;
-	container.classList.remove('is-empty');
+	if (container.classList.contains('is-empty')) {
+		container.classList.remove('is-empty');
+		container.innerHTML = '';
+	}
 	const line = document.createElement('div');
 	line.className = 'traverse__logEntry';
 	const timeEl = document.createElement('span');
 	timeEl.className = 'traverse__logTime';
-	timeEl.textContent = timestamp ?? '';
+	timeEl.textContent = timestamp ?? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 	const textEl = document.createElement('p');
 	textEl.textContent = entry;
 	line.append(timeEl, textEl);
 	container.appendChild(line);
 	container.scrollTop = container.scrollHeight;
-}
-
-function logMicDebug(message, meta) {
-	const serialized = meta ? ` ${safeSerialize(meta)}` : '';
-	appendLog(`[Mic][Debug] ${message}${serialized}`);
-	if (typeof console !== 'undefined') {
-		const logger = console.debug ?? console.log;
-		if (logger) {
-			logger('[Traverse][Mic]', message, meta ?? '');
-		}
-	}
-}
-
-function safeSerialize(value) {
-	if (value === undefined || value === null || value === '') {
-		return '';
-	}
-	if (typeof value === 'string') {
-		return value;
-	}
-	try {
-		return JSON.stringify(value);
-	} catch {
-		return String(value);
-	}
-}
-
-async function logMicPermissionState(context) {
-	if (!navigator?.permissions?.query) {
-		logMicDebug(`Permissions API unavailable while checking microphone state (${context}).`);
-		return;
-	}
-	try {
-		const status = await navigator.permissions.query({ name: 'microphone' });
-		logMicDebug(`Permission state snapshot (${context}).`, { state: status.state });
-	} catch (error) {
-		logMicDebug(`Failed to read permission state (${context}).`, buildErrorDetails(error));
-	}
-}
-
-async function logAvailableAudioDevices(context) {
-	if (!navigator?.mediaDevices?.enumerateDevices) {
-		logMicDebug(`enumerateDevices unavailable (${context}).`);
-		return;
-	}
-	try {
-		const devices = await navigator.mediaDevices.enumerateDevices();
-		const audioInputs = devices.filter(device => device.kind === 'audioinput');
-		logMicDebug(`Detected ${audioInputs.length} audio input device(s) (${context}).`, audioInputs.map(device => ({
-			label: device.label || '(no label)',
-			deviceIdPresent: Boolean(device.deviceId),
-			groupIdPresent: Boolean(device.groupId),
-		})));
-	} catch (error) {
-		logMicDebug(`Failed to enumerate audio devices (${context}).`, buildErrorDetails(error));
-	}
-}
-
-function describeStream(stream) {
-	if (!stream) {
-		return { hasStream: false };
-	}
-	const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : [];
-	return {
-		hasStream: true,
-		active: stream.active,
-		tracks: tracks.map(track => ({
-			label: track.label || '(no label)',
-			enabled: track.enabled,
-			muted: track.muted,
-			readyState: track.readyState,
-		})),
-	};
-}
-
-function buildErrorDetails(error) {
-	if (!error || typeof error !== 'object') {
-		return { message: error };
-	}
-	return {
-		name: error.name,
-		message: error.message,
-		code: error.code,
-		constraint: error.constraint,
-		stack: error.stack ? error.stack.split('\n')[0] : undefined,
-	};
-}
-
-function handleVoiceStatus(payload) {
-	switch (payload?.state) {
-		case 'error':
-			sessionActive = false;
-			elements.micButton.textContent = 'Mic';
-			void teardownVoiceConversation();
-			setOrb('idle');
-			setState(UIState.HOME_IDLE, payload?.message ?? 'Voice session error.');
-			updateControls();
-			break;
-		case 'stopped':
-			sessionActive = false;
-			elements.micButton.textContent = 'Mic';
-			void teardownVoiceConversation();
-			updateControls();
-			break;
-		case 'started':
-			sessionActive = true;
-			updateControls();
-			break;
-		default:
-			break;
-	}
 }
 
 function setState(state, statusText) {
@@ -366,236 +335,14 @@ function setOrb(mode) {
 }
 
 function updateControls() {
-	const isWalking = currentState === UIState.WALKING;
+	const canAdvance = currentState === UIState.WALKING || currentState === UIState.SPEAKING;
 	const showRestart = currentState === UIState.WALKING || currentState === UIState.FINISHED;
-	const isBuilding = currentState === UIState.BUILDING_TRACE;
-	elements.micButton.disabled = isBuilding && !sessionActive;
-	elements.nextButton.hidden = !isWalking;
+	const isBusy = currentState === UIState.BUILDING_TRACE || indexTestRunning;
+	elements.nextButton.hidden = !canAdvance;
 	elements.restartButton.hidden = !showRestart;
-	if (currentState !== UIState.BUILDING_TRACE && !sessionActive) {
-		elements.micButton.textContent = 'Mic';
-	}
+	elements.askButton.disabled = isBusy;
+	elements.askInput.disabled = isBusy;
+	elements.indexButton.disabled = indexTestRunning;
 }
-
-function handleConversationQuestion(question, options = {}) {
-	if (!question) {
-		return;
-	}
-	const preserveVoice = options.preserveVoice === true;
-	if (sessionActive && !preserveVoice) {
-		sessionActive = false;
-		elements.micButton.textContent = 'Mic';
-		vscode.postMessage({ type: 'voice/stop' });
-	}
-	setOrb('thinking');
-	setState(UIState.BUILDING_TRACE, `Building trace for “${question}”…`);
-	appendLog(`[Tutor] Exploring: ${question}`);
-	vscode.postMessage({ type: 'generateTraverse', payload: { question } });
-	updateControls();
-}
-
-async function ensureMicrophoneStream() {
-	if (preflightMicStream && preflightMicStream.active) {
-		logMicDebug('Reusing existing preflight stream.', describeStream(preflightMicStream));
-		return preflightMicStream;
-	}
-	if (!navigator?.mediaDevices?.getUserMedia) {
-		logMicDebug('navigator.mediaDevices.getUserMedia is unavailable.', {
-			hasNavigator: Boolean(navigator),
-			hasMediaDevices: Boolean(navigator?.mediaDevices),
-		});
-		throw new Error('Microphone access is not supported in this environment.');
-	}
-	const constraints = {
-		audio: {
-			echoCancellation: { ideal: true },
-			noiseSuppression: { ideal: true },
-		},
-	};
-	await logMicPermissionState('before-getUserMedia');
-	await logAvailableAudioDevices('before-getUserMedia');
-	logMicDebug('Requesting microphone stream with constraints.', constraints);
-	try {
-		preflightMicStream = await navigator.mediaDevices.getUserMedia(constraints);
-		logMicDebug('Microphone stream acquired.', describeStream(preflightMicStream));
-		await logMicPermissionState('after-getUserMedia');
-		await logAvailableAudioDevices('after-getUserMedia');
-		return preflightMicStream;
-	} catch (error) {
-		logMicDebug('getUserMedia rejected microphone request.', buildErrorDetails(error));
-		throw error;
-	}
-}
-
-async function connectElevenLabsVoice(session) {
-	if (!session || !session.signedUrl) {
-		notifyVoiceError('Missing ElevenLabs session credentials.');
-		return;
-	}
-
-	if (!ElevenLabsClient || !ElevenLabsClient.Conversation) {
-		notifyVoiceError('ElevenLabs client failed to load.');
-		return;
-	}
-
-	try {
-		await teardownVoiceConversation();
-		const stream = await ensureMicrophoneStream().catch(() => null);
-		if (!stream) {
-			logMicDebug('Failed to obtain preflight stream before starting ElevenLabs session.');
-		} else {
-			logMicDebug('Passing preflight stream into ElevenLabs session.', describeStream(stream));
-		}
-		const releaseOverride = hijackGetUserMedia(stream);
-
-		const tools = createClientTools();
-		voiceConversation = await ElevenLabsClient.Conversation.startSession({
-			signedUrl: session.signedUrl,
-			clientTools: tools,
-			onConnect: () => {
-				sessionActive = true;
-				setOrb('speaking');
-				setState(UIState.SPEAKING, 'Listening…');
-				elements.micButton.textContent = 'Hang Up';
-				appendLog('[Voice] Connected to ElevenLabs agent.');
-			},
-			onDisconnect: details => {
-				appendLog(`[Voice] Disconnected (${details?.reason ?? 'unknown'}).`);
-				handleVoiceSessionEnded();
-			},
-			onError: error => {
-				const message = error instanceof Error ? error.message : String(error);
-				notifyVoiceError(message);
-			},
-			onModeChange: mode => {
-				const speaking = mode.mode === 'speaking';
-				setOrb(speaking ? 'speaking' : 'idle');
-				elements.status.textContent = speaking ? 'Answering…' : 'Listening…';
-			},
-			onMessage: event => {
-				handleAgentMessage(event);
-			},
-			onUnhandledClientToolCall: tool => {
-				appendLog(`[Voice] Unhandled tool "${tool.tool_name}".`);
-			},
-		});
-		preflightMicStream = null;
-		restoreGetUserMedia = releaseOverride;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		logMicDebug('Failed to connect to ElevenLabs voice session.', buildErrorDetails(error));
-		notifyVoiceError(message);
-	} finally {
-		if (!voiceConversation && typeof restoreGetUserMedia === 'function') {
-			restoreGetUserMedia();
-			restoreGetUserMedia = null;
-		}
-	}
-}
-
-async function teardownVoiceConversation() {
-	if (voiceConversation) {
-		suppressHostVoiceStop = true;
-		try {
-			await voiceConversation.endSession();
-		} catch {
-			// ignore
-			suppressHostVoiceStop = false;
-		}
-		voiceConversation = null;
-	}
-	if (restoreGetUserMedia) {
-		restoreGetUserMedia();
-		restoreGetUserMedia = null;
-	}
-}
-
-function handleVoiceSessionEnded() {
-	const notifyHost = !suppressHostVoiceStop;
-	suppressHostVoiceStop = false;
-	sessionActive = false;
-	elements.micButton.textContent = 'Mic';
-	setOrb('idle');
-	setState(UIState.HOME_IDLE, 'Voice session ended.');
-	updateControls();
-	if (notifyHost) {
-		vscode.postMessage({ type: 'voice/stop' });
-	}
-}
-
-function createClientTools() {
-	return {
-		generateTraverse: async params => {
-			const question = params?.question ?? params?.text ?? 'Walk me through authentication';
-			handleConversationQuestion(question, { preserveVoice: true });
-			return { status: 'ok' };
-		},
-		nextStep: async () => {
-			vscode.postMessage({ type: 'nextStep' });
-			return { status: 'ok' };
-		},
-		logStep: async params => {
-			if (params?.message) {
-				appendLog(`[Agent] ${params.message}`);
-			}
-			return { status: 'logged' };
-		},
-	};
-}
-
-function handleAgentMessage(event) {
-	if (!event?.message) {
-		return;
-	}
-	const prefix = event.source === 'user' ? '[You]' : '[Agent]';
-	appendLog(`${prefix} ${event.message}`);
-}
-
-function notifyVoiceError(message) {
-	const readable = message || 'Voice session error.';
-	vscode.postMessage({ type: 'voice/error', payload: { message: readable } });
-	void teardownVoiceConversation();
-	sessionActive = false;
-	elements.micButton.textContent = 'Mic';
-	setOrb('idle');
-	setState(UIState.HOME_IDLE, readable);
-	updateControls();
-}
-
-function hijackGetUserMedia(stream) {
-	if (!stream || !navigator?.mediaDevices?.getUserMedia) {
-		logMicDebug('Skipped getUserMedia override.', {
-			hasStream: Boolean(stream),
-			hasAPI: Boolean(navigator?.mediaDevices?.getUserMedia),
-		});
-		return null;
-	}
-	const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-	let consumed = false;
-	logMicDebug('Hijacking getUserMedia to reuse preflight stream.');
-	navigator.mediaDevices.getUserMedia = async constraints => {
-		consumed = true;
-		logMicDebug('Short-circuiting getUserMedia request.', { constraints, reusedStream: true });
-		return stream;
-	};
-	return () => {
-		logMicDebug('Restoring original getUserMedia implementation.', {
-			consumed,
-			streamActive: stream?.active,
-		});
-		if (navigator.mediaDevices.getUserMedia !== original) {
-			navigator.mediaDevices.getUserMedia = original;
-		}
-		if (!consumed && stream) {
-			stream.getTracks().forEach(track => track.stop());
-		}
-	};
-}
-
-updateControls();
 
 vscode.postMessage({ type: 'sidebar/ready' });
-
-window.addEventListener('unload', () => {
-	void teardownVoiceConversation();
-});
