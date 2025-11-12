@@ -1,6 +1,6 @@
 
 # Traverse v0 — Technical Design Specification  
-*Local Code Indexer + Voice-Guided Flow Navigator for VS Code Extension Store*
+*Local Code Indexer + Text-Driven Flow Navigator with Voice Narration for VS Code Extension Store*
 
 **Author:** Andrei  
 **Status:** Draft (v0.1)  
@@ -10,7 +10,7 @@
 
 # 1. Summary
 
-Traverse v0 is a VS Code extension that provides **voice-driven, guided codebase walkthroughs** using a local indexing engine and a cloud LLM. Users can ask high-level questions (e.g., *“Walk me through authentication”*) and the system will:
+Traverse v0 is a VS Code extension that provides **text-driven, guided codebase walkthroughs with voice narration** using a local indexing engine and a cloud LLM. Users can ask high-level questions via text input (e.g., *"Walk me through authentication"*) and the system will:
 
 1. Build a **local semantic & structural index** of the workspace.  
 2. Identify the symbols most relevant to the query.  
@@ -18,15 +18,15 @@ Traverse v0 is a VS Code extension that provides **voice-driven, guided codebase
 4. Present a **step-by-step narrated walkthrough**, opening files at relevant locations.  
 5. Handle **small contextual interruptions** (e.g., *“Why this line?”*) with local code slices.  
 
-All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/STT/TTS (or OpenAI Realtime API if chosen).
+All code remains local; only minimal required snippets for summarization or Q&A are sent to cloud-based LLM/TTS. Note: VS Code webviews do not support microphone access, so user input is text-based.
 
 ## 1.1 Current Implementation Snapshot (Nov 10, 2025)
 - **Brain + index:** Repo is split into `client`, `conversation`, `codebase`, and `tools`. The JSON-RPC Brain worker (`brain/startConversation`, `brain/retrieveSymbols`, `brain/planTrace`) keeps the SQLite index (WAL + incremental updates) off the extension thread and emits `index.ready` / `index.error` / `trace.*` so the UI stays responsive.
 - **Retrieval & planning:** Chunk extraction + embeddings flow into SQLite + `sqlite-vss`, ripgrep/token hits and symbol/name heuristics run in parallel, and the relations graph powers reranking before `tracePlanner.ts` expands ≤12 nodes (depth≤2, branching≤3) and orders dependencies → seeds → dependents → context.
 - **Summaries & streaming:** `stepSummaries.ts` caches GPT-5-mini output per `chunks.text_hash`, and `planTrace` streams `trace.ready` + `trace.step` payloads that already include `summaryId`, `summaryText`, and `ttsText` so narration can start immediately.
-- **Voice + UI:** The sidebar webview now implements the ASCII orb, Mic/Next/Restart controls, scrollable log, and runtime state machine; it mirrors Brain events, captures Agent transcripts, and posts `voice/start`, `voice/stop`, `generateTraverse`, and `nextStep` events back to the host.
+- **Voice + UI:** The sidebar webview now implements the ASCII orb, text input/Next/Restart controls, scrollable log, and runtime state machine; it mirrors Brain events, captures Agent transcripts, and posts `generateTraverse` and `nextStep` events back to the host. Voice sessions are initiated for TTS narration only.
 - **Settings + secrets:** `TraverseSettingsManager` + the new Settings view store OpenAI/ElevenLabs API keys via VS Code secrets, push them into `process.env` (with defaults for model IDs + index paths), and prompt a window reload so the Brain + voice workers pick up changes without editing `.env`.
-- **Voice session lifecycle:** `VoiceSessionManager` creates ElevenLabs signed URLs when the Mic is pressed, the sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD) to start the Agent conversation, and client tools (`generateTraverse`, `nextStep`, `logStep`) keep the Agent, host, and UI in sync.
+- **Voice session lifecycle:** `VoiceSessionManager` creates ElevenLabs signed URLs when text is submitted, the sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD) to start the Agent conversation for TTS narration, and client tools (`generateTraverse`, `nextStep`, `logStep`) keep the Agent, host, and UI in sync.
 
 **Remaining focus**
 - Wire the rest of the client tools end-to-end (`openFile`, `findSymbol`, `answerFollowup`) so the Agent can control the editor and handle side questions mid-walkthrough.
@@ -38,7 +38,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 # 2. Goals and Non-Goals
 
 ## 2.1 Goals
-- Provide an intuitive, voice-driven interface for understanding unfamiliar codebases.
+- Provide an intuitive, text-driven interface with voice narration for understanding unfamiliar codebases.
 - Fully local indexing:
   - Code never leaves the device.
   - Embeddings stored locally in SQLite.
@@ -59,7 +59,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 - Multi-level task stack (simple single-step interruptions only)
 - Inline code highlighting or code lenses
 - Real-time index diffing or branch comparison
-- Offline LLM or TTS (considering OpenAI Realtime API which provides unified STT/TTS)
+- Offline LLM or TTS (considering OpenAI Realtime API which provides unified STT/TTS, though VS Code webview microphone limitations would still apply)
 
 ---
 
@@ -69,7 +69,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 VS Code Extension
  ├── Sidebar Webview
  │     ├── ASCII orb renderer + UI state machine
- │     ├── Mic / Next / Restart controls
+ │     ├── Text Input / Next / Restart controls
  │     ├── Log + trace metadata panel
  │     └── ElevenLabs conversation (browser SDK client tools)
  ├── Settings Webview
@@ -164,7 +164,7 @@ Schema includes:
 
 # 5. Query Processing and Retrieval
 
-Given a natural-language query (text or voice):
+Given a natural-language query (text input):
 
 1. **Vector retrieval (f1)**  
    - Embed query locally  
@@ -231,13 +231,13 @@ From seeds:
 
 ## 7.1 Execution Loop
 
-1. User hits **Next** (button or voice).  
+1. User clicks **Next** button.  
 2. Host pops the next `TraceStepPayload` from the cached plan streamed by the Brain.  
 3. Extension:
    - Opens the file  
    - Reveals the `start_line` / `end_line` range  
 4. Host hands the pre-generated summary text (`summaryText` / `ttsText`) to the ElevenLabs Agent.  
-5. ElevenLabs Agent narrates the summary via the active conversation session.  
+5. ElevenLabs Agent narrates the summary via TTS in the active conversation session.  
 6. Loop until out of steps → `FINISHED` state.
 
 ## 7.2 Summary Generation
@@ -258,23 +258,24 @@ From seeds:
 
 ## 7.4 Live Walkthrough Runtime (Webview ↔ Host ↔ Brain)
 
-1. **Mic / Agent wake-up** – The sidebar verifies mic access, posts `voice/start`, and the host’s `VoiceSessionManager` fetches an ElevenLabs signed URL (`createRealtimeSession`).
-2. **Voice session** – The host returns `{ signedUrl, agentId }` via `sidebar/voiceSession`. The webview loads the ElevenLabs browser SDK (`@11labs/client` UMD) and calls `Conversation.startSession({ signedUrl, clientTools })`, which keeps STT/TTS fully inside the webview sandbox.
-3. **Intent capture** – When the user speaks (“Walk me through authentication”), the Agent fires the `generateTraverse` client tool. The sidebar forwards `{ type: 'generateTraverse', question }` to the host without tearing down the voice session.
-4. **Host bridge** – The host ensures a `ConversationManager` exists, calls `brain/startConversation` if needed, and posts `BUILDING_TRACE` state updates (`orb: thinking`, status text, log entries) back to the webview.
-5. **Brain processing** – `brain/planTrace` runs retrieval, builds the trace, hydrates summaries, and streams `trace.ready` + `trace.step`. The host fans those events to the webview (orb/log/trace metadata) and to the voice stack (summary payloads for narration).
-6. **Advancing steps** – `nextStep` messages arrive from either the sidebar button or the Agent’s `nextStep` tool. The host iterates through the cached plan (`TracePlanPayload`) without re-querying the Brain, opens files, and shares the step summary with the Agent for narration.
-7. **Logging** – Agent/user transcript messages are appended to the log (prefixed `[Agent]`/`[You]`), `[Brain]` entries document `trace.ready` + each `trace.step`, and `logStep` client tool calls land in the same scrollback for auditability.
-8. **Interruptions** – `answerFollowup` remains a TODO Brain RPC for Milestone 3; once shipped it will pause the traversal pointer, inject the temporary answer, and resume.
-9. **Restart / hang-up** – Clicking Restart or Hang Up posts `restart` / `voice/stop` to the host, which clears the cached conversation ID + voice session and moves the UI back to `HOME_IDLE` so the user can immediately seed another traversal.
-10. **Recovery** – If the Brain or voice session errors, the host posts `sidebar/voiceStatus=error` / `sidebar/error`, logs the failure, and leaves the sidebar ready for a clean restart without requiring VS Code to reload.
+1. **Text input / Agent session** – User types a question and presses Enter. The sidebar posts `{ type: 'generateTraverse', question }` to the host.
+2. **Host bridge** – The host ensures a `ConversationManager` exists, calls `brain/startConversation` if needed, and posts `BUILDING_TRACE` state updates (`orb: thinking`, status text, log entries) back to the webview.
+3. **Brain processing** – `brain/planTrace` runs retrieval, builds the trace, hydrates summaries, and streams `trace.ready` + `trace.step`. The host fans those events to the webview (orb/log/trace metadata).
+4. **Voice session** – The host's `VoiceSessionManager` fetches an ElevenLabs signed URL (`createRealtimeSession`) and returns `{ signedUrl, agentId }` via `sidebar/voiceSession`. The webview loads the ElevenLabs browser SDK (`@11labs/client` UMD) and calls `Conversation.startSession({ signedUrl, clientTools })`, which handles TTS playback inside the webview sandbox.
+5. **Narration** – The host opens the first step's file/range and shares the summary text with the Agent. The Agent narrates via TTS, and the sidebar logs `[Brain] Step N: …` plus `[Agent]` captions.
+6. **Advancing steps** – `nextStep` messages arrive from the sidebar button. The host iterates through the cached plan (`TracePlanPayload`) without re-querying the Brain, opens files, and shares the step summary with the Agent for narration.
+7. **Follow-up questions** – Users can type follow-up questions in the same text input field at any time. These trigger `generateTraverse` again, which either updates the trace (if warranted) or answers contextually while preserving the current step position.
+8. **Logging** – Agent/user transcript messages are appended to the log (prefixed `[Agent]`/`[You]`), `[Brain]` entries document `trace.ready` + each `trace.step`, and `logStep` client tool calls land in the same scrollback for auditability.
+9. **Interruptions** – `answerFollowup` remains a TODO Brain RPC for Milestone 3; once shipped it will pause the traversal pointer, inject the temporary answer, and resume.
+10. **Restart / cleanup** – Clicking Restart posts `restart` to the host, which clears the cached conversation ID + voice session and moves the UI back to `HOME_IDLE` so the user can immediately seed another traversal.
+11. **Recovery** – If the Brain or voice session errors, the host posts `sidebar/voiceStatus=error` / `sidebar/error`, logs the failure, and leaves the sidebar ready for a clean restart without requiring VS Code to reload.
 
 ### 7.5 Client Tool Definitions
 
 - `generateTraverse` — **Implemented**; re-runs indexing/embeddings when necessary, requests a new trace from the Brain, and returns the ordered stack of steps so the Agent can start narrating.
 - `openFile` — **Planned**; will open the requested file in VS Code to keep the editor aligned with narration.
 - `findSymbol` — **Planned**; will reveal a specific symbol/line span inside the active editor (moves cursor/selection).
-- `nextStep` — **Implemented**; advances to the next node in the traversal stack (button or voice driven).
+- `nextStep` — **Implemented**; advances to the next node in the traversal stack (button-driven).
 - `answerFollowup` — **TODO**; inserts a temporary node that answers the side question, announces it, then resumes the prior traversal pointer once the Brain RPC lands.
 - `logStep` — **Implemented**; appends structured entries to the scrollable log describing agent/user turns, Brain events, and warnings.
 
@@ -283,12 +284,12 @@ From seeds:
 # 8. Voice Support
 
 ## 8.1 ElevenLabs Agents + Client Tools (Chosen for v0)
-- **Session brokering** — The host’s `VoiceSessionManager` calls `createRealtimeSession()` (Node fetch → `https://api.elevenlabs.io/v1/convai/conversation/get-signed-url`) using `ELEVENLABS_API_KEY` + `ELEVENLABS_AGENT_ID`. The resulting signed URL is sent to the webview together with `voiceStatus` updates so the UI can toggle Mic/Hang Up states.
-- **Webview runtime** — The sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD bundle) and hands it the signed URL, microphone stream, and registered client tools. ElevenLabs handles mic capture, STT, barge-in, and playback entirely inside the sandbox.
+- **Session brokering** — The host's `VoiceSessionManager` calls `createRealtimeSession()` (Node fetch → `https://api.elevenlabs.io/v1/convai/conversation/get-signed-url`) using `ELEVENLABS_API_KEY` + `ELEVENLABS_AGENT_ID`. The resulting signed URL is sent to the webview together with `voiceStatus` updates so the UI can track session state.
+- **Webview runtime** — The sidebar loads the ElevenLabs browser SDK (`@11labs/client` UMD bundle) and hands it the signed URL and registered client tools. ElevenLabs handles TTS playback entirely inside the sandbox. Note: VS Code webviews do not support microphone access (`getUserMedia`), so user input is text-based.
 - **Client tools (current)** — `generateTraverse`, `nextStep`, and `logStep` are wired end-to-end (Agent → webview → host/Brain). `openFile`, `findSymbol`, and `answerFollowup` remain TODO but their names/parameter contracts are reserved in the Agent definition.
 - **Host handlers** — Run inside the VS Code extension where secrets live (post-Settings view). They forward reasoning work to the Brain (`brain/startConversation`, `brain/planTrace`) or manipulate VS Code APIs for editor control (once wired).
-- **Narration pipeline** — The Brain streams `trace.step` with summaries, the host posts those payloads back into the ElevenLabs conversation session, and the Agent speaks immediately; when the user says “next”, ElevenLabs calls the `nextStep` client tool.
-- **Error handling** — `voice/error` from the webview signals host-visible failures (missing keys, expired signed URL). Hanging up triggers `voice/stop`, which clears the cached session server-side and resets the UI.
+- **Narration pipeline** — The Brain streams `trace.step` with summaries, the host posts those payloads back into the ElevenLabs conversation session, and the Agent speaks immediately via TTS. Users advance steps by clicking the Next button.
+- **Error handling** — `voice/error` from the webview signals host-visible failures (missing keys, expired signed URL). Restarting triggers cleanup, which clears the cached session server-side and resets the UI.
 
 Packages / config:
 - `@11labs/client` (browser) bundled in the sidebar, plus `elevenlabs` Node SDK for fallback TTS helpers.
@@ -308,12 +309,13 @@ Packages / config:
   - May have different pricing model
   - Requires WebSocket connection management
   - May need different audio format handling
-- **Integration approach:**
-  - Webview mic → Extension → OpenAI Realtime WebSocket
+- **Integration approach (theoretical):**
+  - Extension host captures audio via native module → OpenAI Realtime WebSocket
   - Stream audio chunks bidirectionally
   - Receive transcribed text for Brain queries
   - Stream TTS audio back to webview
   - Handle interruptions naturally via API's built-in support
+  - **Note:** This would still require workarounds for VS Code webview microphone limitations, making text input the more practical approach for v0.
 
 **Decision:** Evaluate based on latency requirements, cost, and integration complexity. Option B may simplify architecture but reduces provider flexibility.
 
@@ -324,7 +326,7 @@ Packages / config:
 ## 9.1 Webview Panel
 Minimal UI:
 - Orb  
-- Mic  
+- Text Input  
 - Next  
 - Restart  
 - Log  
@@ -362,7 +364,7 @@ WALKING → (final step) → FINISHED
 WALKING/FINISHED → (restart) → HOME_IDLE
 ```
 
-- Mic: always visible  
+- Text Input: always visible  
 - Next: WALKING only  
 - Restart: WALKING + FINISHED only  
 
@@ -443,7 +445,7 @@ Audio:
 
 # 17. Conclusion
 
-Traverse v0 introduces a new way to understand codebases: **voice-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
+Traverse v0 introduces a new way to understand codebases: **text-driven, narrated, step-by-step exploration**, powered by a robust local index and a minimal UI.  
 It balances privacy, speed, and clarity, while laying a foundation for richer features in future versions.
 
 ---

@@ -98,11 +98,14 @@ elements.restartButton.addEventListener('click', () => {
 	vscode.postMessage({ type: 'restart' });
 });
 
-	async function handleMicButtonClick() {
-		if (sessionActive) {
-			await endSession();
-			return;
-		}
+async function handleMicButtonClick() {
+	logMicDebug('Mic button clicked.', { sessionActive, state: currentState, orbState });
+	await logMicPermissionState('button-press');
+	await logAvailableAudioDevices('button-press');
+	if (sessionActive) {
+		await endSession();
+		return;
+	}
 
 	if (currentState !== UIState.HOME_IDLE) {
 		appendLog('[Mic] Restarting conversation for a new question.');
@@ -110,13 +113,14 @@ elements.restartButton.addEventListener('click', () => {
 		setState(UIState.HOME_IDLE, 'Restarting conversation…');
 	}
 
-		try {
-			await ensureMicrophoneStream();
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			notifyVoiceError(message);
-			return;
-		}
+	try {
+		await ensureMicrophoneStream();
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		logMicDebug('Preflight microphone request failed during button click.', buildErrorDetails(error));
+		notifyVoiceError(message);
+		return;
+	}
 
 	startSession();
 }
@@ -235,6 +239,92 @@ function appendLog(entry, timestamp) {
 	container.scrollTop = container.scrollHeight;
 }
 
+function logMicDebug(message, meta) {
+	const serialized = meta ? ` ${safeSerialize(meta)}` : '';
+	appendLog(`[Mic][Debug] ${message}${serialized}`);
+	if (typeof console !== 'undefined') {
+		const logger = console.debug ?? console.log;
+		if (logger) {
+			logger('[Traverse][Mic]', message, meta ?? '');
+		}
+	}
+}
+
+function safeSerialize(value) {
+	if (value === undefined || value === null || value === '') {
+		return '';
+	}
+	if (typeof value === 'string') {
+		return value;
+	}
+	try {
+		return JSON.stringify(value);
+	} catch {
+		return String(value);
+	}
+}
+
+async function logMicPermissionState(context) {
+	if (!navigator?.permissions?.query) {
+		logMicDebug(`Permissions API unavailable while checking microphone state (${context}).`);
+		return;
+	}
+	try {
+		const status = await navigator.permissions.query({ name: 'microphone' });
+		logMicDebug(`Permission state snapshot (${context}).`, { state: status.state });
+	} catch (error) {
+		logMicDebug(`Failed to read permission state (${context}).`, buildErrorDetails(error));
+	}
+}
+
+async function logAvailableAudioDevices(context) {
+	if (!navigator?.mediaDevices?.enumerateDevices) {
+		logMicDebug(`enumerateDevices unavailable (${context}).`);
+		return;
+	}
+	try {
+		const devices = await navigator.mediaDevices.enumerateDevices();
+		const audioInputs = devices.filter(device => device.kind === 'audioinput');
+		logMicDebug(`Detected ${audioInputs.length} audio input device(s) (${context}).`, audioInputs.map(device => ({
+			label: device.label || '(no label)',
+			deviceIdPresent: Boolean(device.deviceId),
+			groupIdPresent: Boolean(device.groupId),
+		})));
+	} catch (error) {
+		logMicDebug(`Failed to enumerate audio devices (${context}).`, buildErrorDetails(error));
+	}
+}
+
+function describeStream(stream) {
+	if (!stream) {
+		return { hasStream: false };
+	}
+	const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : [];
+	return {
+		hasStream: true,
+		active: stream.active,
+		tracks: tracks.map(track => ({
+			label: track.label || '(no label)',
+			enabled: track.enabled,
+			muted: track.muted,
+			readyState: track.readyState,
+		})),
+	};
+}
+
+function buildErrorDetails(error) {
+	if (!error || typeof error !== 'object') {
+		return { message: error };
+	}
+	return {
+		name: error.name,
+		message: error.message,
+		code: error.code,
+		constraint: error.constraint,
+		stack: error.stack ? error.stack.split('\n')[0] : undefined,
+	};
+}
+
 function handleVoiceStatus(payload) {
 	switch (payload?.state) {
 		case 'error':
@@ -306,18 +396,35 @@ function handleConversationQuestion(question, options = {}) {
 
 async function ensureMicrophoneStream() {
 	if (preflightMicStream && preflightMicStream.active) {
+		logMicDebug('Reusing existing preflight stream.', describeStream(preflightMicStream));
 		return preflightMicStream;
 	}
 	if (!navigator?.mediaDevices?.getUserMedia) {
+		logMicDebug('navigator.mediaDevices.getUserMedia is unavailable.', {
+			hasNavigator: Boolean(navigator),
+			hasMediaDevices: Boolean(navigator?.mediaDevices),
+		});
 		throw new Error('Microphone access is not supported in this environment.');
 	}
-	preflightMicStream = await navigator.mediaDevices.getUserMedia({
+	const constraints = {
 		audio: {
 			echoCancellation: { ideal: true },
 			noiseSuppression: { ideal: true },
 		},
-	});
-	return preflightMicStream;
+	};
+	await logMicPermissionState('before-getUserMedia');
+	await logAvailableAudioDevices('before-getUserMedia');
+	logMicDebug('Requesting microphone stream with constraints.', constraints);
+	try {
+		preflightMicStream = await navigator.mediaDevices.getUserMedia(constraints);
+		logMicDebug('Microphone stream acquired.', describeStream(preflightMicStream));
+		await logMicPermissionState('after-getUserMedia');
+		await logAvailableAudioDevices('after-getUserMedia');
+		return preflightMicStream;
+	} catch (error) {
+		logMicDebug('getUserMedia rejected microphone request.', buildErrorDetails(error));
+		throw error;
+	}
 }
 
 async function connectElevenLabsVoice(session) {
@@ -334,6 +441,11 @@ async function connectElevenLabsVoice(session) {
 	try {
 		await teardownVoiceConversation();
 		const stream = await ensureMicrophoneStream().catch(() => null);
+		if (!stream) {
+			logMicDebug('Failed to obtain preflight stream before starting ElevenLabs session.');
+		} else {
+			logMicDebug('Passing preflight stream into ElevenLabs session.', describeStream(stream));
+		}
 		const releaseOverride = hijackGetUserMedia(stream);
 
 		const tools = createClientTools();
@@ -371,6 +483,7 @@ async function connectElevenLabsVoice(session) {
 		restoreGetUserMedia = releaseOverride;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
+		logMicDebug('Failed to connect to ElevenLabs voice session.', buildErrorDetails(error));
 		notifyVoiceError(message);
 	} finally {
 		if (!voiceConversation && typeof restoreGetUserMedia === 'function') {
@@ -451,15 +564,25 @@ function notifyVoiceError(message) {
 
 function hijackGetUserMedia(stream) {
 	if (!stream || !navigator?.mediaDevices?.getUserMedia) {
+		logMicDebug('Skipped getUserMedia override.', {
+			hasStream: Boolean(stream),
+			hasAPI: Boolean(navigator?.mediaDevices?.getUserMedia),
+		});
 		return null;
 	}
 	const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 	let consumed = false;
+	logMicDebug('Hijacking getUserMedia to reuse preflight stream.');
 	navigator.mediaDevices.getUserMedia = async constraints => {
 		consumed = true;
+		logMicDebug('Short-circuiting getUserMedia request.', { constraints, reusedStream: true });
 		return stream;
 	};
 	return () => {
+		logMicDebug('Restoring original getUserMedia implementation.', {
+			consumed,
+			streamActive: stream?.active,
+		});
 		if (navigator.mediaDevices.getUserMedia !== original) {
 			navigator.mediaDevices.getUserMedia = original;
 		}
