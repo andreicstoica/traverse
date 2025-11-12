@@ -78,12 +78,16 @@ export async function summarizeChunk(
     for (const chunkTokenLimit of CHUNK_TOKEN_LIMITS) {
         const truncatedChunk = truncateToTokenLimit(chunkText, chunkTokenLimit);
         const prompt = `${instructions}${neighborContext}\n\nCode:\n${truncatedChunk}`;
+        const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [{
+            role: 'user',
+            content: prompt,
+        }];
 
         for (const completionTokens of COMPLETION_TOKEN_BUDGETS) {
             try {
-                const requestPayload = {
+                const requestPayload: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
                     model,
-                    messages: [{ role: 'user', content: prompt }],
+                    messages,
                     max_completion_tokens: completionTokens,
                     ...(supportsTemperatureTuning ? { temperature: 0.2 } : {}),
                 };
