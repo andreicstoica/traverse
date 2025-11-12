@@ -43,15 +43,14 @@ export class BrainClient {
         await connection.sendRequest('brain/startConversation', { workspaceRoot, conversationId });
     }
 
-    async retrieveSymbols(workspaceRoot: string, query: string, topK: number): Promise<SymbolScore[]> {
-        const connection = await this.ensureConnection();
-        const result = await connection.sendRequest<SymbolScore[]>('brain/retrieveSymbols', {
-            workspaceRoot,
-            query,
-            topK,
-        });
-        return result;
-    }
+	async retrieveSymbols(workspaceRoot: string, query: string, topK: number): Promise<SymbolScore[]> {
+		const connection = await this.ensureConnection();
+		return connection.sendRequest<SymbolScore[]>('brain/retrieveSymbols', {
+			workspaceRoot,
+			query,
+			topK,
+		});
+	}
 
     async planTrace(
         workspaceRoot: string,

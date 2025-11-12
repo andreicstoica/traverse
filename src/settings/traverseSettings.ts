@@ -38,12 +38,18 @@ export class TraverseSettingsManager {
 
 	async initialize(): Promise<TraverseSettings> {
 		this.current = await this.loadSettings();
+		const existingRuntime = this.current.nodeRuntimePath?.trim() ?? '';
 
-		// Auto-detect Node runtime if not set
-		if (!this.current.nodeRuntimePath || this.current.nodeRuntimePath.trim() === '') {
+		if (existingRuntime && existingRuntime !== this.current.nodeRuntimePath) {
+			this.current = await this.updateSettings({ nodeRuntimePath: existingRuntime });
+			return this.current;
+		}
+
+		if (!existingRuntime) {
 			const detected = this.detectNodeRuntime();
 			if (detected) {
 				this.current = await this.updateSettings({ nodeRuntimePath: detected });
+				return this.current;
 			}
 		}
 
@@ -56,9 +62,10 @@ export class TraverseSettingsManager {
 	}
 
 	async updateSettings(update: Partial<TraverseSettings>): Promise<TraverseSettings> {
+		const sanitized = sanitizeSettings(update);
 		const next: TraverseSettings = {
 			...this.current,
-			...update,
+			...sanitized,
 		};
 		await this.persistSettings(next);
 		this.current = next;
@@ -104,8 +111,9 @@ export class TraverseSettingsManager {
 	private applyToEnv(settings: TraverseSettings): void {
 		process.env.OPENAI_API_KEY = settings.openaiApiKey || '';
 		process.env.ELEVENLABS_API_KEY = settings.elevenLabsApiKey || '';
-		if (settings.nodeRuntimePath && settings.nodeRuntimePath.trim()) {
-			process.env.TRAVERSE_NODE_RUNTIME = settings.nodeRuntimePath.trim();
+		const runtimePath = settings.nodeRuntimePath?.trim();
+		if (runtimePath) {
+			process.env.TRAVERSE_NODE_RUNTIME = runtimePath;
 		}
 		for (const [key, value] of Object.entries(FIXED_ENV)) {
 			if (!process.env[key]) {
@@ -118,8 +126,8 @@ export class TraverseSettingsManager {
 		try {
 			const command = process.platform === 'win32' ? 'where node' : 'which node';
 			const result = execSync(command, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-			const path = result.trim().split('\n')[0].trim();
-			return path || null;
+			const resolved = result.trim().split('\n')[0].trim();
+			return resolved || null;
 		} catch (error) {
 			console.warn('[TraverseSettings] Failed to detect Node runtime:', error);
 			return null;

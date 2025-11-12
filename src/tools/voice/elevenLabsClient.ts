@@ -16,17 +16,26 @@ export async function textToSpeech(text: string): Promise<Buffer> {
     }
 
     const voiceId = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
-    const audio = await client!.textToSpeech.convert(voiceId, {
-        text,
-        model_id: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v3',
-    });
+    try {
+        const audio = await client!.textToSpeech.convert(voiceId, {
+            text,
+            model_id: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v3',
+        });
 
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of audio) {
-        chunks.push(chunk);
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of audio) {
+            chunks.push(chunk);
+        }
+
+        return Buffer.concat(chunks);
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        // ElevenLabs SDK errors sometimes have status code info in the message
+        if (message.includes('Status code:')) {
+            throw new Error(`ElevenLabs TTS error: ${message}`);
+        }
+        throw error;
     }
-
-    return Buffer.concat(chunks);
 }
 
 export interface ElevenLabsRealtimeSession {

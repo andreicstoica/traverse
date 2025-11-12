@@ -30,6 +30,16 @@ interface GitignorePattern {
     isDirectory: boolean;
 }
 
+const SKIPPABLE_FS_ERRORS = new Set(['EACCES', 'EPERM', 'ENOENT']);
+
+function isSkippableFsError(error: unknown): error is NodeJS.ErrnoException {
+    if (!error || typeof error !== 'object' || !('code' in error)) {
+        return false;
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    return typeof code === 'string' && SKIPPABLE_FS_ERRORS.has(code);
+}
+
 const EMBEDDINGS_VSS_TABLE = 'embeddings_vss';
 const EMBEDDING_DIM_META_KEY = 'embedding_dim';
 
@@ -114,8 +124,11 @@ function loadGitignorePatterns(workspaceRoot: string): GitignorePattern[] {
         const content = fs.readFileSync(gitignorePath, 'utf-8');
         return parseGitignore(content);
     } catch (err) {
-        // If we can't read .gitignore, just continue without it
-        return [];
+        if (isSkippableFsError(err)) {
+            console.warn(`[WorkspaceIndexer] Unable to read ${gitignorePath}:`, err.message);
+            return [];
+        }
+        throw err;
     }
 }
 
@@ -166,7 +179,11 @@ function findSourceFiles(workspaceRoot: string): string[] {
                 }
             }
         } catch (err) {
-            // Skip directories we can't read
+            if (isSkippableFsError(err)) {
+                console.warn(`[WorkspaceIndexer] Skipping directory ${dir}:`, err.message);
+                return;
+            }
+            throw err;
         }
     }
 
