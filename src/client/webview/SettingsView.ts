@@ -132,6 +132,12 @@ export class SettingsView implements vscode.WebviewViewProvider {
 					<input type="password" name="elevenLabsApiKey" autocomplete="off" placeholder="elevenlabs_..." />
 				</label>
 			</section>
+			<section>
+				<h2>Advanced</h2>
+				<label>Node Runtime Path (for Brain worker)
+					<input type="text" name="nodeRuntimePath" placeholder="/opt/homebrew/bin/node" />
+				</label>
+			</section>
 			<div class="settings__actions">
 				<button type="submit">Save</button>
 			</div>

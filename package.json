@@ -54,7 +54,8 @@
     "pretest": "pnpm run compile-tests && pnpm run compile && pnpm run lint",
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "vscode-test",
+    "postinstall": "node scripts/rebuild-native.js"
   },
   "dependencies": {
     "@11labs/client": "^0.2.0",
@@ -64,6 +65,7 @@
     "elevenlabs": "^1.59.0",
     "onnxruntime-node": "^1.23.2",
     "openai": "^4.70.0",
+    "sharp": "^0.34.5",
     "sqlite-vss": "^0.1.2",
     "tree-sitter": "^0.21.0",
     "tree-sitter-typescript": "^0.21.0",
@@ -84,5 +86,14 @@
     "eslint": "^9.36.0",
     "npm-run-all": "^4.1.5",
     "typescript": "^5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "sharp",
+      "onnxruntime-node",
+      "tree-sitter",
+      "tree-sitter-typescript"
+    ]
   }
 }

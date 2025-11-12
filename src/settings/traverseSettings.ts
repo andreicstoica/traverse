@@ -1,13 +1,16 @@
 import * as vscode from 'vscode';
+import { execSync } from 'child_process';
 
 export interface TraverseSettings {
 	openaiApiKey: string;
 	elevenLabsApiKey: string;
+	nodeRuntimePath?: string;
 }
 
 export const DEFAULT_SETTINGS: TraverseSettings = {
 	openaiApiKey: '',
 	elevenLabsApiKey: '',
+	nodeRuntimePath: '',
 };
 
 const STORAGE_KEY = 'traverse.settings';
@@ -35,6 +38,15 @@ export class TraverseSettingsManager {
 
 	async initialize(): Promise<TraverseSettings> {
 		this.current = await this.loadSettings();
+
+		// Auto-detect Node runtime if not set
+		if (!this.current.nodeRuntimePath || this.current.nodeRuntimePath.trim() === '') {
+			const detected = this.detectNodeRuntime();
+			if (detected) {
+				this.current = await this.updateSettings({ nodeRuntimePath: detected });
+			}
+		}
+
 		this.applyToEnv(this.current);
 		return this.current;
 	}
@@ -68,12 +80,15 @@ export class TraverseSettingsManager {
 			...stored,
 			openaiApiKey,
 			elevenLabsApiKey,
+			nodeRuntimePath: stored.nodeRuntimePath ?? '',
 		};
 	}
 
 	private async persistSettings(settings: TraverseSettings): Promise<void> {
-		const { openaiApiKey, elevenLabsApiKey } = settings;
-		await this.context.globalState.update(STORAGE_KEY, {});
+		const { openaiApiKey, elevenLabsApiKey, nodeRuntimePath } = settings;
+		await this.context.globalState.update(STORAGE_KEY, {
+			nodeRuntimePath: nodeRuntimePath ?? '',
+		});
 		await this.storeSecret(SECRET_KEYS.openai, openaiApiKey);
 		await this.storeSecret(SECRET_KEYS.elevenLabs, elevenLabsApiKey);
 	}
@@ -89,15 +104,30 @@ export class TraverseSettingsManager {
 	private applyToEnv(settings: TraverseSettings): void {
 		process.env.OPENAI_API_KEY = settings.openaiApiKey || '';
 		process.env.ELEVENLABS_API_KEY = settings.elevenLabsApiKey || '';
+		if (settings.nodeRuntimePath && settings.nodeRuntimePath.trim()) {
+			process.env.TRAVERSE_NODE_RUNTIME = settings.nodeRuntimePath.trim();
+		}
 		for (const [key, value] of Object.entries(FIXED_ENV)) {
 			if (!process.env[key]) {
 				process.env[key] = value;
 			}
 		}
 	}
+
+	private detectNodeRuntime(): string | null {
+		try {
+			const command = process.platform === 'win32' ? 'where node' : 'which node';
+			const result = execSync(command, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+			const path = result.trim().split('\n')[0].trim();
+			return path || null;
+		} catch (error) {
+			console.warn('[TraverseSettings] Failed to detect Node runtime:', error);
+			return null;
+		}
+	}
 }
 
-const SETTINGS_KEYS: (keyof TraverseSettings)[] = ['openaiApiKey', 'elevenLabsApiKey'];
+const SETTINGS_KEYS: (keyof TraverseSettings)[] = ['openaiApiKey', 'elevenLabsApiKey', 'nodeRuntimePath'];
 
 export function sanitizeSettings(partial: Partial<TraverseSettings>): Partial<TraverseSettings> {
 	const result: Partial<TraverseSettings> = {};

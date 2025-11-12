@@ -21,7 +21,7 @@ export class BrainClient {
     readonly onTraceReady = this.traceReadyEmitter.event;
     readonly onTraceStep = this.traceStepEmitter.event;
 
-    constructor(private readonly extensionPath: string) {}
+    constructor(private readonly extensionPath: string) { }
 
     async initialize(): Promise<void> {
         if (this.connection) {
@@ -147,6 +147,10 @@ export class BrainClient {
             ...defaults,
             process.execPath,
         ].filter((value, index, self): value is string => Boolean(value) && self.indexOf(value) === index);
+
+        console.log(`[BrainClient] Runtime candidates: ${candidates.join(', ')}`);
+        console.log(`[BrainClient] TRAVERSE_NODE_RUNTIME=${configured ?? '(not set)'}`);
+        console.log(`[BrainClient] process.execPath=${process.execPath}`);
 
         return candidates;
     }

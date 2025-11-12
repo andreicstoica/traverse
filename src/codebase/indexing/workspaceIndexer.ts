@@ -174,6 +174,18 @@ function findSourceFiles(workspaceRoot: string): string[] {
     return files;
 }
 
+function hasVssModule(db: DatabaseType): boolean {
+    try {
+        // Try to use vss0 to verify it's loaded - attempt to create a minimal test table
+        // This is more reliable than querying sqlite_modules
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vss_test__ USING vss0(id INTEGER PRIMARY KEY, vec float[1])`);
+        db.exec(`DROP TABLE IF EXISTS __vss_test__`);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function hasVssTable(db: DatabaseType): boolean {
     const row = db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
@@ -188,16 +200,40 @@ function upsertEmbeddingDim(db: DatabaseType, dim: number): void {
 	`).run(EMBEDDING_DIM_META_KEY, String(dim));
 }
 
+// Cache the VSS availability check to avoid repeated warnings
+let vssModuleChecked = false;
+let vssModuleAvailable = false;
+
 function ensureVssTable(db: DatabaseType, dim: number): void {
     if (dim <= 0 || Number.isNaN(dim)) {
         return;
     }
+
+    // Check if vss0 module is available before trying to create the table
+    // Cache the result to avoid repeated checks and warnings
+    if (!vssModuleChecked) {
+        vssModuleAvailable = hasVssModule(db);
+        vssModuleChecked = true;
+        if (!vssModuleAvailable) {
+            console.warn('vss0 module not available, skipping VSS table creation (will use linear search)');
+        }
+    }
+
+    if (!vssModuleAvailable) {
+        return;
+    }
+
     const exists = hasVssTable(db);
     if (!exists) {
-        db.exec(`
-			CREATE VIRTUAL TABLE IF NOT EXISTS ${EMBEDDINGS_VSS_TABLE}
-			USING vss0(chunk_id INTEGER PRIMARY KEY, embedding float[${dim}])
-		`);
+        try {
+            db.exec(`
+				CREATE VIRTUAL TABLE IF NOT EXISTS ${EMBEDDINGS_VSS_TABLE}
+				USING vss0(chunk_id INTEGER PRIMARY KEY, embedding float[${dim}])
+			`);
+        } catch (err) {
+            console.warn('Failed to create VSS table, will use linear search:', err);
+            return;
+        }
     }
 
     const storedDim = db
@@ -318,6 +354,10 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             return;
         }
         ensureVssTable(db, dim);
+        // Only prepare statements if the VSS table actually exists
+        if (!hasVssTable(db)) {
+            return;
+        }
         if (!deleteFileVssEmbeddings) {
             deleteFileVssEmbeddings = db.prepare(`
                 DELETE FROM ${EMBEDDINGS_VSS_TABLE}
