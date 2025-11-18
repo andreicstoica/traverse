@@ -19,7 +19,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
     try {
         const audio = await client!.textToSpeech.convert(voiceId, {
             text,
-            model_id: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v3',
+            model_id: process.env.ELEVENLABS_MODEL || 'eleven_turbo_v2_5',
         });
 
         const chunks: Uint8Array[] = [];

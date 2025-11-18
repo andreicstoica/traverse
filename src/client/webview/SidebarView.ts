@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import type { ConversationManager } from '../../conversation/conversationManager';
 import type { TracePlanPayload, TraceReadyEvent, TraceStepEvent, TraceStepPayload } from '../../types/traverse';
 import type { ElevenLabsRealtimeSession } from '../../tools/voice/elevenLabsClient';
@@ -178,6 +179,31 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		}
 
 		this.appendLog(`Step ${step.stepIndex + 1}: ${step.summaryText}`);
+
+		if (this.currentWorkspaceRoot && step.file) {
+			try {
+				const absolutePath = path.isAbsolute(step.file)
+					? step.file
+					: path.join(this.currentWorkspaceRoot, step.file);
+
+				const doc = await vscode.workspace.openTextDocument(absolutePath);
+				const editor = await vscode.window.showTextDocument(doc, {
+					preview: true,
+					viewColumn: vscode.ViewColumn.One,
+					preserveFocus: true,
+				});
+
+				const start = new vscode.Position(Math.max(0, step.startLine - 1), 0);
+				const end = new vscode.Position(Math.max(0, step.endLine), 0);
+				const range = new vscode.Range(start, end);
+
+				editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+				editor.selection = new vscode.Selection(start, end);
+			} catch (error) {
+				console.warn('[SidebarView] Failed to open file for step', error);
+			}
+		}
+
 		this.postWebviewMessage('sidebar/step', {
 			step,
 			isLast: this.currentStepIndex >= this.currentPlan.steps.length - 1,
@@ -292,7 +318,10 @@ export class SidebarView implements vscode.WebviewViewProvider {
 		this.appendLog(`[Brain] Trace ready with ${event.totalSteps} steps.`);
 		this.postTraceOverview({ question: event.question, totalSteps: event.totalSteps });
 		if (this.currentState !== 'WALKING') {
-			this.postState('WALKING', { orb: 'walking', status: `Trace ready — ${event.totalSteps} steps.` });
+			this.postState('BUILDING_TRACE', {
+				orb: 'thinking',
+				status: `Found ${event.totalSteps} steps. Generating summaries…`,
+			});
 		}
 	}
 

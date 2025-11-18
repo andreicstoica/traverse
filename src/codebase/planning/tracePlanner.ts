@@ -285,8 +285,8 @@ function orderNodes(
     };
 
     return [
-        ...byRole.dependency.sort(sortByDepthScore),
         ...byRole.seed.sort(sortSeeds),
+        ...byRole.dependency.sort(sortByDepthScore),
         ...byRole.dependent.sort(sortByDepthScore),
         ...byRole.context.sort(sortByDepthScore),
     ].slice(0, MAX_TRACE_NODES);
