@@ -67,6 +67,7 @@ function ensureSchema(db: DatabaseType): void {
 			start_line INT,
 			end_line INT,
 			export INT,
+			layer TEXT,
 			FOREIGN KEY(file) REFERENCES files(path)
 		);
 
@@ -105,8 +106,17 @@ function ensureSchema(db: DatabaseType): void {
 			summary TEXT
 		);
 
+		CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(text, content=chunks);
+
 		CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);
 		CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(src_sym);
 		CREATE INDEX IF NOT EXISTS idx_relations_dst ON relations(dst_sym);
 	`);
+
+	// Migration: Add layer column to existing symbols table
+	try {
+		db.exec(`ALTER TABLE symbols ADD COLUMN layer TEXT;`);
+	} catch (error) {
+		// Column might already exist, ignore error
+	}
 }

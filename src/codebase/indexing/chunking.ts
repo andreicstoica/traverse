@@ -7,6 +7,7 @@ import {
     CallExpression,
     Node,
     SyntaxKind,
+    Project,
 } from 'ts-morph';
 import * as crypto from 'crypto';
 
@@ -33,7 +34,7 @@ export interface Relation {
 const MAX_CHUNK_LINES = 300;
 
 function hashText(text: string): string {
-    return crypto.createHash('sha256').update(text).digest('hex').substring(0, 16);
+    return crypto.createHash('sha256').update(text).digest('hex');
 }
 
 export interface ExtractionResult {
@@ -41,7 +42,7 @@ export interface ExtractionResult {
     relations: Relation[];
 }
 
-export function extractChunks(sourceFile: SourceFile, filePath: string): ExtractionResult {
+export function extractChunks(sourceFile: SourceFile, filePath: string, project?: Project): ExtractionResult {
     const chunks: Chunk[] = [];
     const relations: Relation[] = [];
     let symbolId = 0;
@@ -130,13 +131,27 @@ export function extractChunks(sourceFile: SourceFile, filePath: string): Extract
             return;
         }
 
+        // Resolve the module specifier to an actual file if project is available
+        let resolvedFile: string | undefined;
+        if (project) {
+            try {
+                const resolvedSourceFile = imp.getModuleSpecifierSourceFile();
+                if (resolvedSourceFile) {
+                    resolvedFile = resolvedSourceFile.getFilePath();
+                }
+            } catch (err) {
+                // Resolution failed, keep moduleSpecifier as-is
+                console.warn(`Could not resolve import ${moduleSpecifier} in ${filePath}`);
+            }
+        }
+
         imp.getNamedImports().forEach((namedImport) => {
             const importedName = namedImport.getName();
             relations.push({
                 srcSymbolName: containingSymbol.symbolName,
                 rel: 'imports',
                 dstSymbolName: importedName,
-                dstFile: moduleSpecifier,
+                dstFile: resolvedFile || moduleSpecifier,
             });
         });
     });

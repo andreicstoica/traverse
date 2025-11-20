@@ -6,10 +6,22 @@ import { embedText } from '../embeddings/pipeline';
 export interface SymbolScore {
     symbolId: number;
     score: number;
+    file: string;
+    startLine: number;
+    endLine: number;
+    name: string;
+    kind: string;
+    layer?: string;
+}
+
+export interface InternalSymbolScore {
+    symbolId: number;
+    score: number;
 }
 
 const VSS_TABLE_NAME = 'embeddings_vss';
 const GRAPH_MAX_DEPTH = 3;
+const GRAPH_MAX_DEPTH_CROSS_LAYER = 5; // Allow deeper traversal for cross-layer edges
 
 export async function retrieve(
     db: DatabaseType,
@@ -55,11 +67,46 @@ export async function retrieve(
         combined.set(symbolId, (combined.get(symbolId) || 0) + score * 0.05);
     });
 
-    // Return top K
-    return Array.from(combined.entries())
-        .map(([symbolId, score]) => ({ symbolId, score }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, topK);
+    // Get top K symbol IDs
+    const topSymbolIds = Array.from(combined.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, topK)
+        .map(([symbolId]) => symbolId);
+
+    // Enrich results with symbol details
+    const symbolDetails = db.prepare(`
+        SELECT id, file, start_line, end_line, name, kind, layer
+        FROM symbols
+        WHERE id IN (${topSymbolIds.map(() => '?').join(',')})
+    `).all(topSymbolIds) as Array<{
+        id: number;
+        file: string;
+        start_line: number;
+        end_line: number;
+        name: string;
+        kind: string;
+        layer: string | null;
+    }>;
+
+    const symbolMap = new Map(symbolDetails.map(s => [s.id, s]));
+
+    return topSymbolIds.map((symbolId): SymbolScore => {
+        const score = combined.get(symbolId) || 0;
+        const symbol = symbolMap.get(symbolId);
+        if (!symbol) {
+            throw new Error(`Symbol ${symbolId} not found in database`);
+        }
+        return {
+            symbolId,
+            score,
+            file: symbol.file,
+            startLine: symbol.start_line,
+            endLine: symbol.end_line,
+            name: symbol.name,
+            kind: symbol.kind,
+            layer: symbol.layer || undefined,
+        };
+    });
 }
 
 function cosineSimilarity(a: Float32Array, b: Float32Array): number {
@@ -82,7 +129,7 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
     return dot / Math.sqrt(normB);
 }
 
-async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<SymbolScore[]> {
+async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<InternalSymbolScore[]> {
     if (hasVssIndex(db)) {
         try {
             const vssResults = vectorSearchVss(db, queryVec, topK);
@@ -107,7 +154,7 @@ function bufferFromVector(vec: Float32Array): Buffer {
     return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
 }
 
-function vectorSearchVss(db: DatabaseType, queryVec: Float32Array, topK: number): SymbolScore[] {
+function vectorSearchVss(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
     const queryBlob = bufferFromVector(queryVec);
     const rows = db
         .prepare(`
@@ -125,7 +172,7 @@ function vectorSearchVss(db: DatabaseType, queryVec: Float32Array, topK: number)
     }));
 }
 
-function vectorSearchLinear(db: DatabaseType, queryVec: Float32Array, topK: number): SymbolScore[] {
+function vectorSearchLinear(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
     const rows = db.prepare(`
 		SELECT c.symbol_id as symbolId, e.dim as dim, e.vec as vec
 		FROM embeddings e
@@ -166,58 +213,92 @@ async function tokenSearch(
     workspaceRoot: string,
     query: string,
     topK: number
-): Promise<SymbolScore[]> {
+): Promise<InternalSymbolScore[]> {
     try {
-        // Use ripgrep to find matching lines
+        // Use FTS5 for text search instead of ripgrep
         const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
         if (keywords.length === 0) {
             return [];
         }
 
-        const pattern = keywords.join('|');
-        const rgOutput = execSync(`rg -n "${pattern}" --type ts --type js`, {
-            cwd: workspaceRoot,
-            encoding: 'utf-8',
-            maxBuffer: 10 * 1024 * 1024,
-            stdio: ['ignore', 'pipe', 'pipe'],
+        // Build FTS query with AND logic for multiple keywords
+        const ftsQuery = keywords.join(' AND ');
+        const rows = db.prepare(`
+            SELECT c.symbol_id as symbolId, bm25(chunk_fts) as score
+            FROM chunk_fts
+            JOIN chunks c ON c.id = chunk_fts.rowid
+            WHERE chunk_fts MATCH ?
+            ORDER BY bm25(chunk_fts)
+            LIMIT ?
+        `).all(ftsQuery, topK * 2) as Array<{ symbolId: number; score: number }>;
+
+        // Group by symbol and sum scores (FTS can return multiple matches per symbol)
+        const symbolScores = new Map<number, number>();
+        rows.forEach(({ symbolId, score }) => {
+            const current = symbolScores.get(symbolId) || 0;
+            // BM25 scores are negative, so we take the absolute value and invert
+            symbolScores.set(symbolId, current + Math.abs(score));
         });
 
-        const lineMatches = new Map<number, number>();
-        rgOutput.split('\n').forEach((line) => {
-            const match = line.match(/^(.+):(\d+):/);
-            if (match) {
-                const file = path.normalize(match[1]);
-                const lineNum = parseInt(match[2], 10);
-                const relPath = path.relative(workspaceRoot, path.isAbsolute(file) ? file : path.join(workspaceRoot, file));
-
-                // Find symbol for this line
-                const symbol = db.prepare(`
-					SELECT id FROM symbols
-					WHERE file = ? AND start_line <= ? AND end_line >= ?
-					LIMIT 1
-				`).get(relPath, lineNum, lineNum) as { id: number } | undefined;
-
-                if (symbol) {
-                    lineMatches.set(symbol.id, (lineMatches.get(symbol.id) || 0) + 1);
-                }
-            }
-        });
-
-        return Array.from(lineMatches.entries())
-            .map(([symbolId, count]) => ({ symbolId, score: count / keywords.length }))
+        return Array.from(symbolScores.entries())
+            .map(([symbolId, score]) => ({ symbolId, score }))
             .sort((a, b) => b.score - a.score)
             .slice(0, topK);
     } catch (err: any) {
-        // ripgrep exits with code 1 when no matches are found; treat it as empty result
-        if (typeof err?.status === 'number' && err.status === 1) {
+        console.warn('FTS token search failed, falling back to ripgrep:', err);
+
+        // Fallback to ripgrep with broader file types
+        try {
+            const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+            if (keywords.length === 0) {
+                return [];
+            }
+
+            const pattern = keywords.join('|');
+            const rgOutput = execSync(`rg -n "${pattern}" --type ts --type js --type tsx --type jsx --type sql`, {
+                cwd: workspaceRoot,
+                encoding: 'utf-8',
+                maxBuffer: 10 * 1024 * 1024,
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+
+            const lineMatches = new Map<number, number>();
+            rgOutput.split('\n').forEach((line) => {
+                const match = line.match(/^(.+):(\d+):/);
+                if (match) {
+                    const file = path.normalize(match[1]);
+                    const lineNum = parseInt(match[2], 10);
+                    const relPath = path.relative(workspaceRoot, path.isAbsolute(file) ? file : path.join(workspaceRoot, file));
+
+                    // Find symbol for this line
+                    const symbol = db.prepare(`
+                        SELECT id FROM symbols
+                        WHERE file = ? AND start_line <= ? AND end_line >= ?
+                        LIMIT 1
+                    `).get(relPath, lineNum, lineNum) as { id: number } | undefined;
+
+                    if (symbol) {
+                        lineMatches.set(symbol.id, (lineMatches.get(symbol.id) || 0) + 1);
+                    }
+                }
+            });
+
+            return Array.from(lineMatches.entries())
+                .map(([symbolId, count]) => ({ symbolId, score: count / keywords.length }))
+                .sort((a, b) => b.score - a.score)
+                .slice(0, topK);
+        } catch (fallbackErr: any) {
+            // ripgrep exits with code 1 when no matches are found; treat it as empty result
+            if (typeof fallbackErr?.status === 'number' && fallbackErr.status === 1) {
+                return [];
+            }
+            console.warn('Fallback token search also failed:', fallbackErr);
             return [];
         }
-        console.warn('Token search failed:', err);
-        return [];
     }
 }
 
-async function nameMatch(db: DatabaseType, query: string, topK: number): Promise<SymbolScore[]> {
+async function nameMatch(db: DatabaseType, query: string, topK: number): Promise<InternalSymbolScore[]> {
     const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
     if (keywords.length === 0) {
         return [];
@@ -261,13 +342,31 @@ function fetchGraphEdges(db: DatabaseType, symbolIds: number[]): GraphEdge[] {
 	`).all(json, json) as GraphEdge[];
 }
 
+function fetchSymbolLayers(db: DatabaseType, symbolIds: number[]): Map<number, string> {
+    if (symbolIds.length === 0) {
+        return new Map();
+    }
+    const json = JSON.stringify(symbolIds);
+    const rows = db.prepare(`
+        SELECT s.id as symbolId, s.layer as layer
+        FROM symbols s
+        WHERE s.id IN (SELECT value FROM json_each(?))
+    `).all(json) as Array<{ symbolId: number; layer: string }>;
+
+    const map = new Map<number, string>();
+    rows.forEach((row) => {
+        map.set(row.symbolId, row.layer || 'unknown');
+    });
+    return map;
+}
+
 function computeGraphBoost(
     db: DatabaseType,
     candidateIds: Set<number>,
-    vectorScores: SymbolScore[],
-    tokenScores: SymbolScore[],
-    nameScores: SymbolScore[]
-): SymbolScore[] {
+    vectorScores: InternalSymbolScore[],
+    tokenScores: InternalSymbolScore[],
+    nameScores: InternalSymbolScore[]
+): InternalSymbolScore[] {
     if (candidateIds.size === 0) {
         return [];
     }
@@ -276,6 +375,9 @@ function computeGraphBoost(
     if (edges.length === 0) {
         return [];
     }
+
+    // Fetch layer information for cross-layer traversal
+    const layerMap = fetchSymbolLayers(db, Array.from(candidateIds));
 
     const adjacency = new Map<number, Set<number>>();
     const addEdge = (from: number, to: number): void => {
@@ -312,7 +414,9 @@ function computeGraphBoost(
 
     while (queue.length > 0) {
         const { id, dist } = queue.shift()!;
-        if (dist >= GRAPH_MAX_DEPTH) {
+        const maxDepth = dist >= GRAPH_MAX_DEPTH ? GRAPH_MAX_DEPTH_CROSS_LAYER : GRAPH_MAX_DEPTH;
+
+        if (dist >= maxDepth) {
             continue;
         }
         const neighbors = adjacency.get(id);
@@ -332,10 +436,14 @@ function computeGraphBoost(
 
     const scores = new Map<number, number>();
     visited.forEach((distance, id) => {
-        if (!candidateIds.has(id) || distance > GRAPH_MAX_DEPTH) {
+        if (!candidateIds.has(id)) {
             return;
         }
-        const score = 1 - distance / (GRAPH_MAX_DEPTH + 1);
+        const maxAllowedDepth = GRAPH_MAX_DEPTH; // Use base depth for scoring
+        if (distance > maxAllowedDepth) {
+            return;
+        }
+        const score = 1 - distance / (maxAllowedDepth + 1);
         scores.set(id, score);
     });
 

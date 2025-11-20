@@ -1,5 +1,5 @@
 import type { Database as DatabaseType } from 'better-sqlite3';
-import { retrieve, type SymbolScore } from '../retrieval/hybridRetriever';
+import { retrieve, type InternalSymbolScore } from '../retrieval/hybridRetriever';
 import type {
     TracePlanPayload,
     TraceReadyEvent,
@@ -84,7 +84,7 @@ export async function planTrace(
 
     const graphEdges = fetchEdgesForNodes(db, nodeIds);
     const symbolMetadata = fetchSymbolMetadata(db, nodeIds);
-    const orderedNodes = orderNodes(subgraph, graphEdges, seeds, retrievalResults);
+    const orderedNodes = orderNodes(db, subgraph, graphEdges, seeds, retrievalResults);
 
     await options.onReady?.({
         workspaceRoot,
@@ -199,6 +199,28 @@ function fetchEdgesForNodes(db: DatabaseType, nodeIds: number[]): GraphEdge[] {
         .all(json, json) as GraphEdge[];
 }
 
+function fetchSymbolLayers(db: DatabaseType, nodeIds: number[]): Map<number, string> {
+    if (nodeIds.length === 0) {
+        return new Map();
+    }
+    const json = JSON.stringify(nodeIds);
+    const rows = db
+        .prepare(
+            `
+            SELECT s.id as symbolId, s.layer as layer
+            FROM symbols s
+            WHERE s.id IN (SELECT value FROM json_each(?))
+        `
+        )
+        .all(json) as Array<{ symbolId: number; layer: string }>;
+
+    const map = new Map<number, string>();
+    rows.forEach((row) => {
+        map.set(row.symbolId, row.layer || 'unknown');
+    });
+    return map;
+}
+
 function fetchSymbolMetadata(db: DatabaseType, nodeIds: number[]): Map<number, SymbolMetadata> {
     if (nodeIds.length === 0) {
         return new Map();
@@ -228,10 +250,11 @@ function fetchSymbolMetadata(db: DatabaseType, nodeIds: number[]): Map<number, S
 }
 
 function orderNodes(
+    db: DatabaseType,
     subgraph: Map<number, SubgraphNode>,
     edges: GraphEdge[],
     seeds: number[],
-    retrievalResults: SymbolScore[]
+    retrievalResults: InternalSymbolScore[]
 ): SubgraphNode[] {
     const seedSet = new Set(seeds);
     const roleMap = new Map<number, TraceStepRole>();
@@ -249,6 +272,10 @@ function orderNodes(
         seedOrder.set(symbolId, index);
     });
 
+    // Fetch layer information for all nodes
+    const nodeIds = Array.from(subgraph.keys());
+    const layerMap = fetchSymbolLayers(db, nodeIds);
+
     const byRole = {
         dependency: [] as SubgraphNode[],
         seed: [] as SubgraphNode[],
@@ -264,6 +291,39 @@ function orderNodes(
         const role = roleMap.get(node.symbolId) ?? 'context';
         byRole[role].push(node);
     });
+
+    // Layer order for directional flow: ui -> server -> db
+    const getLayerOrder = (layer: string): number => {
+        switch (layer) {
+            case 'ui': return 0;
+            case 'server': return 1;
+            case 'db': return 2;
+            default: return 3;
+        }
+    };
+
+    const sortByLayerDepthScore = (a: SubgraphNode, b: SubgraphNode) => {
+        // First sort by layer (ui -> server -> db)
+        const layerA = layerMap.get(a.symbolId) || 'unknown';
+        const layerB = layerMap.get(b.symbolId) || 'unknown';
+        const layerOrderA = getLayerOrder(layerA);
+        const layerOrderB = getLayerOrder(layerB);
+        if (layerOrderA !== layerOrderB) {
+            return layerOrderA - layerOrderB;
+        }
+
+        // Then by depth
+        if (a.depth !== b.depth) {
+            return a.depth - b.depth;
+        }
+
+        // Then by score
+        if (a.score !== b.score) {
+            return b.score - a.score;
+        }
+
+        return a.symbolId - b.symbolId;
+    };
 
     const sortByDepthScore = (a: SubgraphNode, b: SubgraphNode) => {
         if (a.depth !== b.depth) {
@@ -281,14 +341,14 @@ function orderNodes(
         if (orderA !== orderB) {
             return orderA - orderB;
         }
-        return sortByDepthScore(a, b);
+        return sortByLayerDepthScore(a, b);
     };
 
     return [
         ...byRole.seed.sort(sortSeeds),
-        ...byRole.dependency.sort(sortByDepthScore),
-        ...byRole.dependent.sort(sortByDepthScore),
-        ...byRole.context.sort(sortByDepthScore),
+        ...byRole.dependency.sort(sortByLayerDepthScore),
+        ...byRole.dependent.sort(sortByLayerDepthScore),
+        ...byRole.context.sort(sortByLayerDepthScore),
     ].slice(0, MAX_TRACE_NODES);
 }
 

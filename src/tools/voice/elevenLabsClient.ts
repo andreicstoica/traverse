@@ -26,10 +26,12 @@ export async function textToSpeech(text: string): Promise<Buffer> {
     const modelId = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v3';
 
     // Debug logging for TTS request
-    console.log('[TTS] Request:', { 
-        voiceId, 
-        modelId, 
+    console.log('[TTS] Request:', {
+        voiceId,
+        modelId,
         textLength: text.length,
+        hasApiKey: !!apiKey,
+        apiKeyPrefix: apiKey.substring(0, 4) + '...', // Log short prefix safely
     });
 
     try {
@@ -53,14 +55,14 @@ export async function textToSpeech(text: string): Promise<Buffer> {
         let statusCode: number | undefined;
         let errorBody: string | undefined;
         let errorDetailsObj: Record<string, unknown> = {};
-        
+
         // Try to extract all possible error information
         if (error && typeof error === 'object') {
             const errObj = error as Record<string, unknown>;
-            
+
             // Log full error structure for debugging
             console.error('[TTS] Raw error object:', JSON.stringify(errObj, null, 2));
-            
+
             // Check various possible properties
             if ('status' in errObj && typeof errObj.status === 'number') {
                 statusCode = errObj.status;
@@ -71,7 +73,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
             if ('code' in errObj && typeof errObj.code === 'number') {
                 statusCode = errObj.code;
             }
-            
+
             // Extract body in various formats
             if ('body' in errObj) {
                 try {
@@ -87,7 +89,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
                     errorBody = String(errObj.body);
                 }
             }
-            
+
             // Extract other useful fields
             if ('response' in errObj && errObj.response && typeof errObj.response === 'object') {
                 const response = errObj.response as Record<string, unknown>;
@@ -105,7 +107,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
                     }
                 }
             }
-            
+
             // Copy other error properties for debugging
             Object.keys(errObj).forEach(key => {
                 if (!['status', 'statusCode', 'code', 'body', 'response'].includes(key)) {
@@ -117,13 +119,13 @@ export async function textToSpeech(text: string): Promise<Buffer> {
                 }
             });
         }
-        
+
         // Parse status code from message if present
         const statusMatch = message.match(/Status code:\s*(\d+)/i);
         if (statusMatch && !statusCode) {
             statusCode = parseInt(statusMatch[1], 10);
         }
-        
+
         // Parse body from message if present
         const bodyMatch = message.match(/Body:\s*(.+)/i);
         if (bodyMatch && !errorBody) {
@@ -132,7 +134,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
                 errorBody = bodyStr;
             }
         }
-        
+
         const logDetails = {
             voiceId,
             modelId,
@@ -142,14 +144,14 @@ export async function textToSpeech(text: string): Promise<Buffer> {
             ...(errorBody && { errorBody: errorBody.substring(0, 1000) }), // Truncate long bodies
             ...(Object.keys(errorDetailsObj).length > 0 && { otherFields: errorDetailsObj }),
         };
-        
+
         console.error('[TTS] Error details:', logDetails);
-        
+
         // Construct user-friendly error message
         let fullMessage = 'ElevenLabs TTS error';
         if (statusCode !== undefined) {
             fullMessage += `: Status code: ${statusCode}`;
-            
+
             // Provide specific guidance for common error codes
             if (statusCode === 400) {
                 if (!errorBody || errorBody === '{}') {
@@ -166,7 +168,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
                 fullMessage += ' (Rate Limited). You have exceeded your API quota.';
             }
         }
-        
+
         if (errorBody && errorBody !== '{}') {
             fullMessage += ` Body: ${errorBody}`;
         } else if (message && !message.includes('Status code:')) {
@@ -174,7 +176,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
         } else if (message) {
             fullMessage = `ElevenLabs TTS error: ${message}`;
         }
-        
+
         throw new Error(fullMessage);
     }
 }
@@ -203,7 +205,7 @@ export async function createRealtimeSession(): Promise<ElevenLabsRealtimeSession
     if (!agentId || !agentId.trim()) {
         throw new Error('ELEVENLABS_AGENT_ID is required to start a voice session. Configure it in Traverse Settings. Get your Agent ID from https://elevenlabs.io/app/agents');
     }
-    
+
     // Validate Agent ID format
     if (!agentId.match(/^agent_[a-z0-9]+$/)) {
         throw new Error(`Invalid Agent ID format: "${agentId}". Expected format: agent_xxxxx. Get your Agent ID from https://elevenlabs.io/app/agents`);
@@ -236,7 +238,7 @@ export async function createRealtimeSession(): Promise<ElevenLabsRealtimeSession
         response.headers.forEach((value, key) => {
             headers[key] = value;
         });
-        
+
         const errorDetails = {
             status: response.status,
             statusText: response.statusText,
@@ -245,9 +247,9 @@ export async function createRealtimeSession(): Promise<ElevenLabsRealtimeSession
             message,
             headers: JSON.stringify(headers),
         };
-        
+
         console.error('[Voice Debug] Failed to create ElevenLabs session:', errorDetails);
-        
+
         // Provide a clearer message for common 404 case
         if (response.status === 404) {
             throw new Error(`ElevenLabs signed URL endpoint not found (404). Check the URL and agent ID. Details: ${message}`);
