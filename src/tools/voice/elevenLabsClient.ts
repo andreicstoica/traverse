@@ -23,7 +23,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
     // Note: ElevenLabs keys may start with sk_ now.
 
     const voiceId = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
-    const modelId = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v3';
+    const modelId = process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
 
     // Debug logging for TTS request
     console.log('[TTS] Request:', {

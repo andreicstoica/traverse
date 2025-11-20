@@ -24,7 +24,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 - **Brain + index:** Repo is split into `client`, `conversation`, `codebase`, and `tools`. The JSON-RPC Brain worker (`brain/startConversation`, `brain/retrieveSymbols`, `brain/planTrace`) keeps the SQLite index (WAL + incremental updates) off the extension thread and emits `index.ready` / `index.error` / `trace.*` so the UI stays responsive.
 - **Worker runtime** — The Brain worker now launches via the system `node` binary (or `TRAVERSE_NODE_RUNTIME` override) before falling back to the VS Code binary, ensuring native modules like `better-sqlite3` use a matching ABI instead of the Electron build.
 - **Retrieval & planning:** Chunk extraction + embeddings flow into SQLite + `sqlite-vss`, ripgrep/token hits and symbol/name heuristics run in parallel, and the relations graph powers reranking before `tracePlanner.ts` expands ≤12 nodes (depth≤2, branching≤3) and orders dependencies → seeds → dependents → context.
-- **Summaries & streaming:** `stepSummaries.ts` caches GPT-5-mini output per `chunks.text_hash`, and `planTrace` streams `trace.ready` + `trace.step` payloads that already include `summaryId`, `summaryText`, and `ttsText` so narration can start immediately.
+- **Summaries & streaming:** `stepSummaries.ts` caches GPT-5-mini output per `chunks.text_hash`, and `planTrace` generates all step summaries in parallel (via `Promise.allSettled()`) rather than sequentially, then streams `trace.ready` + `trace.step` payloads in order with pre-generated `summaryId`, `summaryText`, and `ttsText` so narration can start immediately. **Implemented:** `tracePlanner.ts` now uses `orderedNodes.map()` to create parallel summary promises, resolves them with `Promise.allSettled()`, and processes results sequentially to maintain step ordering.
 - **Voice + UI:** The sidebar webview now implements the ASCII orb, Ask/Next/Restart controls, scrollable log, runtime state machine, and a diagnostics-only Run Index Test button; it mirrors Brain events and posts `generateTraverse` / `nextStep` events back to the host without ever touching `getUserMedia`.
 - **Settings + secrets:** `TraverseSettingsManager` + the new Settings view store OpenAI/ElevenLabs API keys via VS Code secrets, push them into `process.env` (with defaults for model IDs + index paths), and prompt a window reload so the Brain + voice workers pick up changes without editing `.env`.
 - **Voice session lifecycle:** `VoiceSessionManager` now calls the ElevenLabs text-to-speech REST API per step, returns base64 audio to the host, and the sidebar queues playback so every walkthrough step is narrated automatically with zero realtime session management.
@@ -106,7 +106,7 @@ Payloads are JSON objects and the processes communicate over stdio the same way 
 
 ### 3.2 Settings & Secrets Flow
 
-- `TraverseSettingsManager` initializes during extension activation, loads secrets from `context.secrets`, and mirrors them into `process.env` alongside defaults (`OPENAI_MODEL = gpt-5-mini`, `ELEVENLABS_MODEL = eleven_multilingual_v3`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_AGENT_ID`, `EMBEDDING_MODEL`, `TRAVERSE_INDEX_PATH`).
+- `TraverseSettingsManager` initializes during extension activation, loads secrets from `context.secrets`, and mirrors them into `process.env` alongside defaults (`OPENAI_MODEL = gpt-5-mini`, `ELEVENLABS_MODEL = eleven_multilingual_v2`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_AGENT_ID`, `EMBEDDING_MODEL`, `TRAVERSE_INDEX_PATH`).
 - The Activity Bar now includes a `traverse.settings` view. Its webview posts `settings/ready`/`settings/save`, receives `settings/data`/`settings/saveResult`, and prompts the user to reload VS Code after successful saves so the Brain/voice workers inherit the new credentials.
 - API keys no longer need to live in `.env` in developer machines—the Settings view is the source of truth and uses VS Code secrets storage to avoid leaking credentials into the workspace. `.env` remains supported for bootstrap/testing but is optional.
 
@@ -241,12 +241,13 @@ From seeds:
 6. Loop until out of steps → `FINISHED` state.
 
 ## 7.2 Summary Generation
-- Chunk-only context  
-- Neighbor symbol signatures  
-- Instruction prompt:  
-  - Purpose  
-  - Inputs/outputs  
-  - How it fits in flow  
+- Chunk-only context
+- Neighbor symbol signatures
+- Instruction prompt:
+  - Purpose
+  - Inputs/outputs
+  - How it fits in flow
+- Parallel processing: All summaries for a trace are generated concurrently to minimize LLM roundtrip latency
 - Cached by `chunks.text_hash` inside the SQLite `chunk_summaries` table so repeated traversals reuse GPT-5-mini output and `planTrace` can stream pre-populated summaries with every step.
 
 ## 7.3 Side Questions
@@ -380,9 +381,10 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 
 # 12. Performance Considerations
 
-- Incremental index updates  
-- Summary caching  
-- Trace graph limited to <=12 nodes  
+- Incremental index updates
+- Summary caching
+- Parallel LLM summary generation (all step summaries requested concurrently via `Promise.allSettled()`)
+- Trace graph limited to <=12 nodes
 - Ripgrep used only to generate candidate chunks  
 
 ---

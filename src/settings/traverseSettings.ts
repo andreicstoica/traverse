@@ -23,7 +23,7 @@ const SECRET_KEYS = {
 
 const FIXED_ENV = {
 	OPENAI_MODEL: 'gpt-5-mini',
-	ELEVENLABS_MODEL: 'eleven_multilingual_v3',
+	ELEVENLABS_MODEL: 'eleven_multilingual_v2',
 	ELEVENLABS_VOICE_ID: '21m00Tcm4TlvDq8ikWAM',
 	EMBEDDING_MODEL: 'Xenova/bge-small-en-v1.5',
 	TRAVERSE_INDEX_PATH: '.traverse/index.sqlite',
