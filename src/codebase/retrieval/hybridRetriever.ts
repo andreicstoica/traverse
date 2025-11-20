@@ -19,7 +19,7 @@ export interface InternalSymbolScore {
     score: number;
 }
 
-const VSS_TABLE_NAME = 'embeddings_vss';
+const VEC_TABLE_NAME = 'embeddings_vec';
 const GRAPH_MAX_DEPTH = 3;
 const GRAPH_MAX_DEPTH_CROSS_LAYER = 5; // Allow deeper traversal for cross-layer edges
 
@@ -130,41 +130,43 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 }
 
 async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<InternalSymbolScore[]> {
-    if (hasVssIndex(db)) {
+    if (hasVecIndex(db)) {
         try {
-            const vssResults = vectorSearchVss(db, queryVec, topK);
-            if (vssResults.length > 0) {
-                return vssResults;
+            const vecResults = vectorSearchVec(db, queryVec, topK);
+            if (vecResults.length > 0) {
+                return vecResults;
             }
+            console.warn('[HybridRetriever] vec0 table exists but returned no results, falling back to linear scan');
         } catch (err) {
-            console.warn('Vector search via sqlite-vss failed, falling back to linear scan:', err);
+            console.warn('[HybridRetriever] Vector search via sqlite-vec failed, falling back to linear scan:', err);
         }
     }
     return vectorSearchLinear(db, queryVec, topK);
 }
 
-function hasVssIndex(db: DatabaseType): boolean {
+function hasVecIndex(db: DatabaseType): boolean {
     const row = db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-        .get(VSS_TABLE_NAME) as { name: string } | undefined;
+        .get(VEC_TABLE_NAME) as { name: string } | undefined;
     return Boolean(row);
 }
 
-function bufferFromVector(vec: Float32Array): Buffer {
-    return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
+function vectorToJsonArray(vec: Float32Array): string {
+    return JSON.stringify(Array.from(vec));
 }
 
-function vectorSearchVss(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
-    const queryBlob = bufferFromVector(queryVec);
+function vectorSearchVec(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
+    const queryJson = vectorToJsonArray(queryVec);
     const rows = db
         .prepare(`
-			SELECT c.symbol_id as symbolId, results.distance as distance
-			FROM vss_search(${VSS_TABLE_NAME}, ?, ?) AS results
-			JOIN ${VSS_TABLE_NAME} ev ON ev.rowid = results.rowid
+			SELECT c.symbol_id as symbolId, ev.distance as distance
+			FROM ${VEC_TABLE_NAME} ev
 			JOIN chunks c ON c.id = ev.chunk_id
+			WHERE ev.embedding MATCH ?
+			ORDER BY ev.distance
 			LIMIT ?
 		`)
-        .all(topK, queryBlob, topK) as Array<{ symbolId: number; distance: number }>;
+        .all(queryJson, topK) as Array<{ symbolId: number; distance: number }>;
 
     return rows.map(({ symbolId, distance }) => ({
         symbolId,
@@ -222,15 +224,26 @@ async function tokenSearch(
         }
 
         // Build FTS query with AND logic for multiple keywords
-        const ftsQuery = keywords.join(' AND ');
+        // FTS5: escape special characters and join with AND
+        // Special chars in FTS5: " ' \ ( ) , : * + - . / ; < = > ? [ ] ^ { | }
+        const escapedKeywords = keywords.map(kw => {
+            // Escape FTS5 special characters by wrapping in quotes and doubling quotes
+            // Also remove any ? characters as they're wildcards in FTS5
+            const cleaned = kw.replace(/\?/g, '').replace(/"/g, '""');
+            return `"${cleaned}"`;
+        });
+        const ftsQuery = escapedKeywords.join(' AND ');
+        // FTS5 MATCH with better-sqlite3: need to escape single quotes in the query string
+        // and embed it directly since parameter binding can be problematic with FTS5
+        const safeFtsQuery = ftsQuery.replace(/'/g, "''");
         const rows = db.prepare(`
             SELECT c.symbol_id as symbolId, bm25(chunk_fts) as score
             FROM chunk_fts
             JOIN chunks c ON c.id = chunk_fts.rowid
-            WHERE chunk_fts MATCH ?
+            WHERE chunk_fts MATCH '${safeFtsQuery}'
             ORDER BY bm25(chunk_fts)
             LIMIT ?
-        `).all(ftsQuery, topK * 2) as Array<{ symbolId: number; score: number }>;
+        `).all(topK * 2) as Array<{ symbolId: number; score: number }>;
 
         // Group by symbol and sum scores (FTS can return multiple matches per symbol)
         const symbolScores = new Map<number, number>();

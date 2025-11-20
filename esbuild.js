@@ -37,7 +37,7 @@ async function main() {
 		platform: 'node',
 		outdir: 'dist',
 		entryNames: '[name]',
-		external: ['vscode', 'onnxruntime-node', 'better-sqlite3', '@xenova/transformers', 'sqlite-vss'],
+		external: ['vscode', 'onnxruntime-node', 'better-sqlite3', '@xenova/transformers', 'sqlite-vec'],
 		logLevel: 'silent',
 		plugins: [
 			/* add to the end of plugins array */

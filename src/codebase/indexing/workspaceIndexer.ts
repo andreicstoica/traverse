@@ -1,6 +1,7 @@
-import { Project } from 'ts-morph';
+import { Project, SourceFile } from 'ts-morph';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import type { Database as DatabaseType, Statement as StatementType } from 'better-sqlite3';
 import { extractChunks } from './chunking';
 import { embedText } from '../embeddings/pipeline';
@@ -40,7 +41,7 @@ function isSkippableFsError(error: unknown): error is NodeJS.ErrnoException {
     return typeof code === 'string' && SKIPPABLE_FS_ERRORS.has(code);
 }
 
-const EMBEDDINGS_VSS_TABLE = 'embeddings_vss';
+const EMBEDDINGS_VEC_TABLE = 'embeddings_vec';
 const EMBEDDING_DIM_META_KEY = 'embedding_dim';
 
 function parseGitignore(content: string): GitignorePattern[] {
@@ -114,14 +115,14 @@ function matchesPattern(relPath: string, pattern: GitignorePattern): boolean {
     );
 }
 
-function loadGitignorePatterns(workspaceRoot: string): GitignorePattern[] {
+async function loadGitignorePatterns(workspaceRoot: string): Promise<GitignorePattern[]> {
     const gitignorePath = path.join(workspaceRoot, '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
         return [];
     }
 
     try {
-        const content = fs.readFileSync(gitignorePath, 'utf-8');
+        const content = await fsPromises.readFile(gitignorePath, 'utf-8');
         return parseGitignore(content);
     } catch (err) {
         if (isSkippableFsError(err)) {
@@ -155,14 +156,14 @@ function shouldExclude(filePath: string, workspaceRoot: string, gitignorePattern
     return excluded;
 }
 
-function findSourceFiles(workspaceRoot: string): string[] {
+async function findSourceFiles(workspaceRoot: string): Promise<string[]> {
     const files: string[] = [];
     const extensions = ['.ts', '.tsx', '.js', '.jsx'];
-    const gitignorePatterns = loadGitignorePatterns(workspaceRoot);
+    const gitignorePatterns = await loadGitignorePatterns(workspaceRoot);
 
-    function walkDir(dir: string): void {
+    async function walkDir(dir: string): Promise<void> {
         try {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = await fsPromises.readdir(dir, { withFileTypes: true });
             for (const entry of entries) {
                 const fullPath = path.join(dir, entry.name);
                 if (shouldExclude(fullPath, workspaceRoot, gitignorePatterns)) {
@@ -170,7 +171,7 @@ function findSourceFiles(workspaceRoot: string): string[] {
                 }
 
                 if (entry.isDirectory()) {
-                    walkDir(fullPath);
+                    await walkDir(fullPath);
                 } else if (entry.isFile()) {
                     const ext = path.extname(entry.name);
                     if (extensions.includes(ext)) {
@@ -187,26 +188,26 @@ function findSourceFiles(workspaceRoot: string): string[] {
         }
     }
 
-    walkDir(workspaceRoot);
+    await walkDir(workspaceRoot);
     return files;
 }
 
-function hasVssModule(db: DatabaseType): boolean {
+function hasVecModule(db: DatabaseType): boolean {
     try {
-        // Try to use vss0 to verify it's loaded - attempt to create a minimal test table
+        // Try to use vec0 to verify it's loaded - attempt to create a minimal test table
         // This is more reliable than querying sqlite_modules
-        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vss_test__ USING vss0(id INTEGER PRIMARY KEY, vec float[1])`);
-        db.exec(`DROP TABLE IF EXISTS __vss_test__`);
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vec_test__ USING vec0(id INTEGER, embedding FLOAT[1])`);
+        db.exec(`DROP TABLE IF EXISTS __vec_test__`);
         return true;
     } catch {
         return false;
     }
 }
 
-function hasVssTable(db: DatabaseType): boolean {
+function hasVecTable(db: DatabaseType): boolean {
     const row = db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
-        .get(EMBEDDINGS_VSS_TABLE) as { name: string } | undefined;
+        .get(EMBEDDINGS_VEC_TABLE) as { name: string } | undefined;
     return Boolean(row);
 }
 
@@ -217,9 +218,9 @@ function upsertEmbeddingDim(db: DatabaseType, dim: number): void {
 	`).run(EMBEDDING_DIM_META_KEY, String(dim));
 }
 
-// Cache the VSS availability check to avoid repeated warnings
-let vssModuleChecked = false;
-let vssModuleAvailable = false;
+// Cache the vec0 availability check to avoid repeated warnings
+let vecModuleChecked = false;
+let vecModuleAvailable = false;
 
 function loadExistingChunkHashes(db: DatabaseType, filePath: string): Map<string, number> {
     const rows = db.prepare(`
@@ -269,13 +270,15 @@ function inferLayer(filePath: string): string {
     return 'unknown';
 }
 
-function buildGlobalExportMap(sourceFiles: string[], workspaceRoot: string, project: Project): Map<string, string> {
+function buildGlobalExportMap(sourceFiles: string[], workspaceRoot: string, project: Project): { exportMap: Map<string, string>; sourceFileCache: Map<string, SourceFile> } {
     const exportMap = new Map<string, string>();
+    const sourceFileCache = new Map<string, SourceFile>();
 
     for (const filePath of sourceFiles) {
         try {
             const sourceFile = project.addSourceFileAtPath(filePath);
             const relPath = path.relative(workspaceRoot, filePath);
+            sourceFileCache.set(relPath, sourceFile);
 
             // Collect all exported symbols from this file
             sourceFile.getExportedDeclarations().forEach((declarations, name) => {
@@ -292,37 +295,37 @@ function buildGlobalExportMap(sourceFiles: string[], workspaceRoot: string, proj
         }
     }
 
-    return exportMap;
+    return { exportMap, sourceFileCache };
 }
 
-function ensureVssTable(db: DatabaseType, dim: number): void {
+function ensureVecTable(db: DatabaseType, dim: number): void {
     if (dim <= 0 || Number.isNaN(dim)) {
         return;
     }
 
-    // Check if vss0 module is available before trying to create the table
+    // Check if vec0 module is available before trying to create the table
     // Cache the result to avoid repeated checks and warnings
-    if (!vssModuleChecked) {
-        vssModuleAvailable = hasVssModule(db);
-        vssModuleChecked = true;
-        if (!vssModuleAvailable) {
-            console.warn('vss0 module not available, skipping VSS table creation (will use linear search)');
+    if (!vecModuleChecked) {
+        vecModuleAvailable = hasVecModule(db);
+        vecModuleChecked = true;
+        if (!vecModuleAvailable) {
+            console.warn('vec0 module not available, skipping vec0 table creation (will use linear search)');
         }
     }
 
-    if (!vssModuleAvailable) {
+    if (!vecModuleAvailable) {
         return;
     }
 
-    const exists = hasVssTable(db);
+    const exists = hasVecTable(db);
     if (!exists) {
         try {
             db.exec(`
-				CREATE VIRTUAL TABLE IF NOT EXISTS ${EMBEDDINGS_VSS_TABLE}
-				USING vss0(chunk_id INTEGER PRIMARY KEY, embedding float[${dim}])
+				CREATE VIRTUAL TABLE IF NOT EXISTS ${EMBEDDINGS_VEC_TABLE}
+				USING vec0(chunk_id INTEGER, embedding FLOAT[${dim}])
 			`);
         } catch (err) {
-            console.warn('Failed to create VSS table, will use linear search:', err);
+            console.warn('Failed to create vec0 table, will use linear search:', err);
             return;
         }
     }
@@ -342,7 +345,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
     db.prepare(`INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)`).run('indexing_started', indexingStart.toString());
 
     // Find all source files with proper excludes
-    const sourceFiles = findSourceFiles(workspaceRoot);
+    const sourceFiles = await findSourceFiles(workspaceRoot);
 
     // Get existing file metadata from DB
     const existingFiles = new Map<string, FileMetadata>();
@@ -380,9 +383,9 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 SELECT id FROM chunks WHERE file IN (${placeholders})
             )
         `).run(...stalePaths);
-        if (hasVssTable(db)) {
+        if (hasVecTable(db)) {
             db.prepare(`
-                DELETE FROM ${EMBEDDINGS_VSS_TABLE} WHERE chunk_id IN (
+                DELETE FROM ${EMBEDDINGS_VEC_TABLE} WHERE chunk_id IN (
                     SELECT id FROM chunks WHERE file IN (${placeholders})
                 )
             `).run(...stalePaths);
@@ -440,36 +443,36 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
         INSERT OR REPLACE INTO embeddings (chunk_id, dim, vec)
         VALUES (?, ?, ?)
     `);
-    let deleteFileVssEmbeddings: StatementType | null = hasVssTable(db)
+    let deleteFileVecEmbeddings: StatementType | null = hasVecTable(db)
         ? db.prepare(`
-            DELETE FROM ${EMBEDDINGS_VSS_TABLE}
+            DELETE FROM ${EMBEDDINGS_VEC_TABLE}
             WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
         `)
         : null;
-    let insertEmbeddingVss: StatementType | null = hasVssTable(db)
+    let insertEmbeddingVec: StatementType | null = hasVecTable(db)
         ? db.prepare(`
-            INSERT OR REPLACE INTO ${EMBEDDINGS_VSS_TABLE} (chunk_id, embedding)
+            INSERT OR REPLACE INTO ${EMBEDDINGS_VEC_TABLE} (chunk_id, embedding)
             VALUES (?, ?)
         `)
         : null;
-    const ensureVssPrepared = (dim: number): void => {
-        if (insertEmbeddingVss && deleteFileVssEmbeddings) {
+    const ensureVecPrepared = (dim: number): void => {
+        if (insertEmbeddingVec && deleteFileVecEmbeddings) {
             return;
         }
-        ensureVssTable(db, dim);
-        // Only prepare statements if the VSS table actually exists
-        if (!hasVssTable(db)) {
+        ensureVecTable(db, dim);
+        // Only prepare statements if the vec0 table actually exists
+        if (!hasVecTable(db)) {
             return;
         }
-        if (!deleteFileVssEmbeddings) {
-            deleteFileVssEmbeddings = db.prepare(`
-                DELETE FROM ${EMBEDDINGS_VSS_TABLE}
+        if (!deleteFileVecEmbeddings) {
+            deleteFileVecEmbeddings = db.prepare(`
+                DELETE FROM ${EMBEDDINGS_VEC_TABLE}
                 WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
             `);
         }
-        if (!insertEmbeddingVss) {
-            insertEmbeddingVss = db.prepare(`
-                INSERT OR REPLACE INTO ${EMBEDDINGS_VSS_TABLE} (chunk_id, embedding)
+        if (!insertEmbeddingVec) {
+            insertEmbeddingVec = db.prepare(`
+                INSERT OR REPLACE INTO ${EMBEDDINGS_VEC_TABLE} (chunk_id, embedding)
                 VALUES (?, ?)
             `);
         }
@@ -486,12 +489,12 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
     });
 
     // Pass 1: Build global export map for cross-file relation resolution
-    const globalExportMap = buildGlobalExportMap(sourceFiles, workspaceRoot, project);
+    const { exportMap: globalExportMap, sourceFileCache } = buildGlobalExportMap(sourceFiles, workspaceRoot, project);
 
     // Index changed files
     for (const filePath of sourceFiles) {
         const relPath = path.relative(workspaceRoot, filePath);
-        const stats = fs.statSync(filePath);
+        const stats = await fsPromises.stat(filePath);
         const existing = existingFiles.get(relPath);
 
         // Skip if file hasn't changed
@@ -500,7 +503,11 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
         }
 
         // Load file into ts-morph project and extract chunks/relations
-        const sourceFile = project.addSourceFileAtPath(filePath);
+        let sourceFile = sourceFileCache.get(relPath);
+        if (!sourceFile) {
+            // Fallback for files not in cache (edge case)
+            sourceFile = project.addSourceFileAtPath(filePath);
+        }
         const { chunks, relations } = extractChunks(sourceFile, relPath, project);
 
         // Load existing chunk hashes for this file to enable reuse
@@ -527,7 +534,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 hashToEmbedding.set(hash, embedding);
             });
             if (results.length > 0) {
-                ensureVssPrepared(results[0].embedding.length);
+                ensureVecPrepared(results[0].embedding.length);
             }
         }
 
@@ -538,7 +545,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             deleteFileRelations.run(relPath, relPath);
             // Delete embeddings (references chunks)
             deleteFileEmbeddings.run(relPath);
-            deleteFileVssEmbeddings?.run(relPath);
+            deleteFileVecEmbeddings?.run(relPath);
             // Delete chunks (references symbols)
             deleteFileChunks.run(relPath);
             deleteFileChunksFts.run(relPath);
@@ -590,7 +597,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                     if (existingEmbedding) {
                         // Copy the existing embedding to the new chunk
                         insertEmbedding.run(chunkId, existingEmbedding.dim, existingEmbedding.vec);
-                        insertEmbeddingVss?.run(chunkId, existingEmbedding.vec);
+                        insertEmbeddingVec?.run(chunkId, existingEmbedding.vec);
                         continue; // Skip generating new embedding
                     }
                 }
@@ -601,7 +608,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                     const dim = embedding.length;
                     const vec = embeddingToBuffer(embedding);
                     insertEmbedding.run(chunkId, dim, vec);
-                    insertEmbeddingVss?.run(chunkId, vec);
+                    insertEmbeddingVec?.run(chunkId, vec);
                 }
             }
 

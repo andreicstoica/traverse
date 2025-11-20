@@ -149,6 +149,10 @@ body {
 	padding: 0.25rem 0.75rem;
 }
 
+.traverse__btn--inverted {
+	color: var(--vscode-button-secondaryForeground, var(--vscode-editor-background));
+}
+
 .traverse__input {
 	flex: 1;
 	border-radius: 999px;

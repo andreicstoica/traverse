@@ -1,4 +1,4 @@
-import { ElevenLabsClient } from 'elevenlabs';
+import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 
 let client: ElevenLabsClient | null = null;
 
@@ -38,7 +38,7 @@ export async function textToSpeech(text: string): Promise<Buffer> {
         const audio = await client!.textToSpeech.convert(voiceId, {
             text,
             model_id: modelId,
-        });
+        } as any);
 
         const chunks: Uint8Array[] = [];
         for await (const chunk of audio) {

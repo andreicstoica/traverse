@@ -88,6 +88,8 @@ let pendingAudioUnlock = false;
 let notifiedUnlockNeeded = false;
 let voiceConversation = null;
 let isUnlockingAudio = false;
+let agentSessionReady = false;
+const pendingNarrationQueue = [];
 
 narrationAudio.addEventListener('ended', () => {
 	narrationPlaying = false;
@@ -286,13 +288,13 @@ function handleAgentNarration(payload) {
 		return;
 	}
 	
-	// If agent session is active, send text to it
-	if (voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
+	// If agent session is ready and active, send text to it
+	if (agentSessionReady && voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
 		try {
 			appendLog(`[Voice] Queued narration for step ${(payload.stepIndex ?? 0) + 1}.`);
 			// Small delay to let editor navigation settle
 			setTimeout(() => {
-				if (voiceConversation) {
+				if (voiceConversation && agentSessionReady) {
 					voiceConversation.sendUserMessage(payload.text);
 					appendLog(`[Voice] Sent step ${(payload.stepIndex ?? 0) + 1} narration to agent.`);
 				}
@@ -305,6 +307,13 @@ function handleAgentNarration(payload) {
 				payload: { text: payload.text, stepIndex: payload.stepIndex } 
 			});
 		}
+	} else if (voiceConversation && !agentSessionReady) {
+		// Session exists but not ready yet, queue the narration
+		appendLog(`[Voice] Agent session connecting, queuing narration for step ${(payload.stepIndex ?? 0) + 1}.`);
+		pendingNarrationQueue.push({
+			text: payload.text,
+			stepIndex: payload.stepIndex ?? 0,
+		});
 	} else {
 		// No agent session, fallback to REST TTS
 		appendLog('[Voice] No agent session, using REST TTS fallback.');
@@ -478,16 +487,45 @@ async function handleVoiceSession(session) {
 			}
 			voiceConversation = null;
 		}
+		
+		// Reset session state
+		agentSessionReady = false;
+		pendingNarrationQueue.length = 0;
 
 		// Start new conversation session
 		voiceConversation = await Conversation.startSession({
 			signedUrl: session.signedUrl,
 			onConnect: () => {
 				appendLog('[Voice] Agent connected');
+				agentSessionReady = true;
+				// Process any queued narration requests
+				while (pendingNarrationQueue.length > 0) {
+					const queuedNarration = pendingNarrationQueue.shift();
+					if (queuedNarration && voiceConversation) {
+						try {
+							appendLog(`[Voice] Processing queued narration for step ${(queuedNarration.stepIndex ?? 0) + 1}.`);
+							setTimeout(() => {
+								if (voiceConversation) {
+									voiceConversation.sendUserMessage(queuedNarration.text);
+									appendLog(`[Voice] Sent step ${(queuedNarration.stepIndex ?? 0) + 1} narration to agent.`);
+								}
+							}, 500);
+						} catch (error) {
+							appendLog(`[Voice] Failed to send queued narration to agent: ${error?.message ?? error}`);
+							// Fallback to REST TTS if agent fails
+							vscode.postMessage({ 
+								type: 'voice/narrateFallback', 
+								payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex } 
+							});
+						}
+					}
+				}
 			},
 			onDisconnect: () => {
 				appendLog('[Voice] Agent disconnected');
 				voiceConversation = null;
+				agentSessionReady = false;
+				pendingNarrationQueue.length = 0;
 			},
 			onError: (error) => {
 				const message = error?.message ?? String(error);
@@ -524,6 +562,17 @@ async function handleVoiceSession(session) {
 		appendLog(`[Voice] Failed to start agent session: ${message}`);
 		vscode.postMessage({ type: 'voice/error', payload: { message } });
 		voiceConversation = null;
+		agentSessionReady = false;
+		// Process queued narrations as fallback since session failed
+		while (pendingNarrationQueue.length > 0) {
+			const queuedNarration = pendingNarrationQueue.shift();
+			if (queuedNarration) {
+				vscode.postMessage({ 
+					type: 'voice/narrateFallback', 
+					payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex } 
+				});
+			}
+		}
 	}
 }
 

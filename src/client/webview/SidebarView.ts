@@ -600,7 +600,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				<input id="questionInput" class="traverse__input" type="text" placeholder="Ask Traverse anything…" aria-label="Question input" />
 				<button id="askButton" class="traverse__btn traverse__btn--primary" type="button">Ask</button>
 			</div>
-			<button id="nextButton" class="traverse__btn" type="button">Next</button>
+			<button id="nextButton" class="traverse__btn traverse__btn--inverted" type="button">Next</button>
 		</section>
 		<section class="traverse__log" aria-live="polite">
 			<header class="traverse__logHeader">

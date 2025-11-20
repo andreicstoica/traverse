@@ -23,7 +23,7 @@ All code remains local; only minimal required snippets for summarization or Q&A 
 ## 1.1 Current Implementation Snapshot (Nov 10, 2025)
 - **Brain + index:** Repo is split into `client`, `conversation`, `codebase`, and `tools`. The JSON-RPC Brain worker (`brain/startConversation`, `brain/retrieveSymbols`, `brain/planTrace`) keeps the SQLite index (WAL + incremental updates) off the extension thread and emits `index.ready` / `index.error` / `trace.*` so the UI stays responsive.
 - **Worker runtime** — The Brain worker now launches via the system `node` binary (or `TRAVERSE_NODE_RUNTIME` override) before falling back to the VS Code binary, ensuring native modules like `better-sqlite3` use a matching ABI instead of the Electron build.
-- **Retrieval & planning:** Chunk extraction + embeddings flow into SQLite + `sqlite-vss`, ripgrep/token hits and symbol/name heuristics run in parallel, and the relations graph powers reranking before `tracePlanner.ts` expands ≤12 nodes (depth≤2, branching≤3) and orders dependencies → seeds → dependents → context.
+- **Retrieval & planning:** Chunk extraction + embeddings flow into SQLite + `sqlite-vec`, ripgrep/token hits and symbol/name heuristics run in parallel, and the relations graph powers reranking before `tracePlanner.ts` expands ≤12 nodes (depth≤2, branching≤3) and orders dependencies → seeds → dependents → context.
 - **Summaries & streaming:** `stepSummaries.ts` caches GPT-5-mini output per `chunks.text_hash`, and `planTrace` generates all step summaries in parallel (via `Promise.allSettled()`) rather than sequentially, then streams `trace.ready` + `trace.step` payloads in order with pre-generated `summaryId`, `summaryText`, and `ttsText` so narration can start immediately. **Implemented:** `tracePlanner.ts` now uses `orderedNodes.map()` to create parallel summary promises, resolves them with `Promise.allSettled()`, and processes results sequentially to maintain step ordering.
 - **Voice + UI:** The sidebar webview now implements the ASCII orb, Ask/Next/Restart controls, scrollable log, runtime state machine, and a diagnostics-only Run Index Test button; it mirrors Brain events and posts `generateTraverse` / `nextStep` events back to the host without ever touching `getUserMedia`.
 - **Settings + secrets:** `TraverseSettingsManager` + the new Settings view store OpenAI/ElevenLabs API keys via VS Code secrets, push them into `process.env` (with defaults for model IDs + index paths), and prompt a window reload so the Brain + voice workers pick up changes without editing `.env`.
@@ -187,7 +187,7 @@ S = 0.45*f1 + 0.30*f2 + 0.20*f3 + 0.05*f4
 
 Top 3–5 symbols → **seed nodes**.
 
-_Status (Nov 10, 2025):_ All four signals are wired — f1 queries `sqlite-vss` (with linear fallback), f2/f3 run via ripgrep + SQL heuristics, and f4 leverages the indexed relations graph for proximity boosts.
+_Status (Nov 10, 2025):_ All four signals are wired — f1 queries `sqlite-vec` (with linear fallback), f2/f3 run via ripgrep + SQL heuristics, and f4 leverages the indexed relations graph for proximity boosts.
 
 ---
 
@@ -405,7 +405,7 @@ WALKING/FINISHED → (restart) → HOME_IDLE
 
 Packages:
 - `ts-morph`, `tree-sitter` (parsing)
-- `better-sqlite3` + `sqlite-vec` (extension) or `sqlite-vss` (npm) (vectors)
+- `better-sqlite3` + `sqlite-vec` (vectors)
 - `@xenova/transformers`, `onnxruntime-node` (local embeddings)
 - `ripgrep` binary (token candidates)
 - `elevenlabs` (Node SDK for TTS synthesis)
