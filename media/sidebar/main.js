@@ -62,7 +62,6 @@ const elements = {
 	askButton: document.getElementById('askButton'),
 	nextButton: document.getElementById('nextButton'),
 	restartButton: document.getElementById('restartButton'),
-	indexButton: document.getElementById('indexButton'),
 };
 
 Object.entries(elements).forEach(([key, value]) => {
@@ -74,11 +73,10 @@ Object.entries(elements).forEach(([key, value]) => {
 let currentState = UIState.HOME_IDLE;
 let orbState = 'idle';
 let totalSteps = 0;
-let indexTestRunning = false;
-
 const narrationQueue = [];
 let narrationPlaying = false;
 const narrationAudio = new Audio();
+let voiceConversation = null;
 
 narrationAudio.addEventListener('ended', () => {
 	narrationPlaying = false;
@@ -114,15 +112,6 @@ elements.restartButton.addEventListener('click', () => {
 	setState(UIState.HOME_IDLE, 'Restarted. Ready when you are.');
 });
 
-elements.indexButton.addEventListener('click', () => {
-	if (indexTestRunning) {
-		return;
-	}
-	indexTestRunning = true;
-	elements.indexButton.disabled = true;
-	appendLog('[Diagnostics] Running index test…');
-	vscode.postMessage({ type: 'index/test' });
-});
 
 window.addEventListener('message', event => {
 	const { type, payload } = event.data ?? {};
@@ -161,11 +150,14 @@ window.addEventListener('message', event => {
 				appendLog(`[Voice] ${payload.message}`);
 			}
 			break;
+		case 'sidebar/indexStatus':
+			handleIndexStatus(payload);
+			break;
 		case 'sidebar/playAudio':
 			handleNarration(payload);
 			break;
-		case 'sidebar/indexStatus':
-			handleIndexStatus(payload);
+		case 'sidebar/voiceSession':
+			handleVoiceSession(payload?.session);
 			break;
 		case 'sidebar/error':
 			setOrb('idle');
@@ -195,10 +187,6 @@ async function submitQuestion() {
 	const question = elements.askInput.value.trim();
 	if (!question) {
 		elements.askInput.focus();
-		return;
-	}
-	if (indexTestRunning) {
-		appendLog('[Prompt] Please wait until indexing finishes.');
 		return;
 	}
 	if (currentState !== UIState.HOME_IDLE) {
@@ -231,9 +219,23 @@ function handleConversationQuestion(question) {
 		return;
 	}
 	setOrb('thinking');
-	setState(UIState.BUILDING_TRACE, `Building trace for “${question}”…`);
+	setState(UIState.BUILDING_TRACE, `Building trace for "${question}"…`);
 	appendLog(`[Prompt] Exploring: ${question}`);
-	vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+	
+	// If voice conversation is active, send text through it
+	if (voiceConversation) {
+		try {
+			voiceConversation.sendText(question);
+			appendLog(`[Voice] Sent question to agent: ${question}`);
+		} catch (error) {
+			appendLog(`[Voice] Failed to send text to agent: ${error?.message ?? error}`);
+			// Fallback to regular flow
+			vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+		}
+	} else {
+		// No agent session, use regular flow
+		vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+	}
 }
 
 function handleNarration(payload) {
@@ -247,6 +249,20 @@ function handleNarration(payload) {
 	appendLog(`[Voice] Queued narration for step ${(payload.stepIndex ?? 0) + 1}.`);
 	if (!narrationPlaying) {
 		playNextNarration();
+	}
+}
+
+function handleIndexStatus(payload) {
+	if (!payload?.message) {
+		return;
+	}
+	appendLog(`[Diagnostics] ${payload.message}`);
+	if (payload.state === 'running') {
+		setOrb('thinking');
+		setState(UIState.BUILDING_TRACE, payload.message);
+	} else {
+		setOrb('idle');
+		setState(UIState.HOME_IDLE, payload.message ?? 'Diagnostics finished.');
 	}
 }
 
@@ -271,31 +287,6 @@ function playNextNarration() {
 			narrationPlaying = false;
 			playNextNarration();
 		});
-}
-
-function handleIndexStatus(payload) {
-	if (!payload) {
-		return;
-	}
-	if (payload.state === 'running') {
-		indexTestRunning = true;
-		elements.indexButton.disabled = true;
-		setOrb('thinking');
-		setState(UIState.BUILDING_TRACE, payload.message ?? 'Refreshing index…');
-		if (payload.message) {
-			elements.status.textContent = payload.message;
-		}
-	} else {
-		indexTestRunning = false;
-		elements.indexButton.disabled = false;
-		if (currentState === UIState.BUILDING_TRACE) {
-			setState(UIState.HOME_IDLE, 'Diagnostics finished.');
-			setOrb('idle');
-		}
-		if (payload.message) {
-			elements.status.textContent = payload.message;
-		}
-	}
 }
 
 function appendLog(entry, timestamp) {
@@ -337,12 +328,134 @@ function setOrb(mode) {
 function updateControls() {
 	const canAdvance = currentState === UIState.WALKING || currentState === UIState.SPEAKING;
 	const showRestart = currentState === UIState.WALKING || currentState === UIState.FINISHED;
-	const isBusy = currentState === UIState.BUILDING_TRACE || indexTestRunning;
+	const isBusy = currentState === UIState.BUILDING_TRACE;
 	elements.nextButton.hidden = !canAdvance;
 	elements.restartButton.hidden = !showRestart;
 	elements.askButton.disabled = isBusy;
 	elements.askInput.disabled = isBusy;
-	elements.indexButton.disabled = indexTestRunning;
+}
+
+async function handleVoiceSession(session) {
+	if (!session?.signedUrl) {
+		appendLog('[Voice] No signed URL provided, skipping agent session');
+		return;
+	}
+
+	try {
+		// Check if Conversation is available (from elevenlabs-client.umd.js)
+		if (typeof window === 'undefined' || !window.ElevenLabs || !window.ElevenLabs.Conversation) {
+			appendLog('[Voice] ElevenLabs SDK not loaded, skipping agent session');
+			return;
+		}
+
+		const { Conversation } = window.ElevenLabs;
+
+		// End existing session if any
+		if (voiceConversation) {
+			try {
+				await voiceConversation.endSession();
+			} catch (error) {
+				console.warn('[Voice] Error ending previous session:', error);
+			}
+			voiceConversation = null;
+		}
+
+		// Start new conversation session
+		voiceConversation = await Conversation.startSession({
+			signedUrl: session.signedUrl,
+			onConnect: () => {
+				appendLog('[Voice] Agent connected');
+			},
+			onDisconnect: () => {
+				appendLog('[Voice] Agent disconnected');
+				voiceConversation = null;
+			},
+			onError: (error) => {
+				const message = error?.message ?? String(error);
+				appendLog(`[Voice Debug] Agent error: ${message}`);
+				vscode.postMessage({ type: 'voice/error', payload: { message } });
+			},
+			onModeChange: (mode) => {
+				if (mode.mode === 'speaking') {
+					setOrb('speaking');
+					setState(UIState.SPEAKING, 'Agent is speaking...');
+				} else {
+					setOrb('walking');
+					if (currentState === UIState.SPEAKING) {
+						setState(UIState.WALKING, 'Ready for the next step.');
+					}
+				}
+			},
+			onToolCall: async (toolCall) => {
+				appendLog(`[Voice] Tool call: ${toolCall.name}`);
+				try {
+					const result = await handleToolCall(toolCall);
+					return result;
+				} catch (error) {
+					const message = error?.message ?? String(error);
+					appendLog(`[Voice] Tool call failed: ${message}`);
+					return { error: message };
+				}
+			},
+		});
+
+		appendLog('[Voice] Agent session started');
+	} catch (error) {
+		const message = error?.message ?? String(error);
+		appendLog(`[Voice] Failed to start agent session: ${message}`);
+		vscode.postMessage({ type: 'voice/error', payload: { message } });
+		voiceConversation = null;
+	}
+}
+
+async function handleToolCall(toolCall) {
+	const { name, parameters } = toolCall;
+
+	switch (name) {
+		case 'generateTraverse':
+			const question = parameters?.question || parameters?.query || '';
+			vscode.postMessage({ type: 'generateTraverse', payload: { question } });
+			return { success: true, message: 'Trace generation started' };
+
+		case 'nextStep':
+			vscode.postMessage({ type: 'nextStep' });
+			return { success: true, message: 'Step advanced' };
+
+		case 'openFile':
+			const filePath = parameters?.file || parameters?.filePath || '';
+			const startLine = parameters?.startLine || parameters?.line || 1;
+			const endLine = parameters?.endLine || startLine;
+			vscode.postMessage({
+				type: 'tool/openFile',
+				payload: { file: filePath, startLine, endLine },
+			});
+			return { success: true, message: `Opened ${filePath}` };
+
+		case 'findSymbol':
+			const symbolQuery = parameters?.query || parameters?.symbol || '';
+			vscode.postMessage({
+				type: 'tool/findSymbol',
+				payload: { query: symbolQuery },
+			});
+			return { success: true, message: `Searching for symbol: ${symbolQuery}` };
+
+		case 'answerFollowup':
+			const answer = parameters?.answer || parameters?.text || '';
+			vscode.postMessage({
+				type: 'tool/answerFollowup',
+				payload: { answer },
+			});
+			return { success: true, message: 'Follow-up answered' };
+
+		case 'logStep':
+			const logMessage = parameters?.message || parameters?.text || '';
+			appendLog(`[Agent] ${logMessage}`);
+			return { success: true, message: 'Logged step' };
+
+		default:
+			appendLog(`[Voice] Unknown tool call: ${name}`);
+			return { error: `Unknown tool: ${name}` };
+	}
 }
 
 vscode.postMessage({ type: 'sidebar/ready' });

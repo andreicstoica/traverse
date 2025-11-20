@@ -67,9 +67,10 @@ export async function summarizeChunk(
         : '';
 
     const instructions = [
-        'Summarize this code snippet conceptually in 2-3 sentences.',
-        'Be high-level and brief. Focus on the "what" and "why", avoiding implementation details unless critical.',
-        'Example: "This component renders the user profile card, fetching data from the /api/user endpoint. It handles loading states and displays error toasts on failure."',
+        'Provide a concise, high-level overview of this code in 2-3 sentences, as if explaining it verbally to a mid-career engineer.',
+        'Focus on the main purpose, key architecture decisions, and notable side effects.',
+        'Skip low-level implementation details unless they are critical to understanding the component.',
+        'Use clear, conversational language suitable for voice narration.',
     ].join(' ');
 
     const supportsTemperatureTuning = model !== 'gpt-5-mini';

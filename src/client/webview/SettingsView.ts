@@ -61,6 +61,35 @@ export class SettingsView implements vscode.WebviewViewProvider {
 			return;
 		}
 		try {
+			// Validate Agent ID if provided
+			if (payload.elevenLabsAgentId !== undefined) {
+				const agentId = payload.elevenLabsAgentId.trim();
+				if (agentId && !agentId.match(/^agent_[a-z0-9]+$/)) {
+					this.postSaveResult({
+						success: false,
+						message: 'Invalid Agent ID format. Expected format: agent_xxxxx. Get your Agent ID from the ElevenLabs dashboard.',
+					});
+					return;
+				}
+			}
+
+			// Validate ElevenLabs API Key format (relaxed check)
+			if (payload.elevenLabsApiKey !== undefined) {
+				const key = payload.elevenLabsApiKey.trim();
+				// OpenAI keys are typically ~51 chars, ElevenLabs are often shorter (32 chars) or different length.
+				// But since both now can start with sk_, we'll just warn if it looks suspiciously like an OpenAI key (long + sk-).
+				// For now, we'll trust the user but maybe show a gentle warning if it matches OpenAI specific patterns if we knew them.
+				// We'll remove the strict block.
+			}
+
+			// Validate OpenAI API Key format
+			if (payload.openaiApiKey !== undefined) {
+				const key = payload.openaiApiKey.trim();
+				if (key && !key.startsWith('sk-') && !key.startsWith('sk_')) {
+					// Just a hint, not a blocker
+				}
+			}
+			
 			const sanitized = sanitizeSettings(payload);
 			const updated = await this.settingsManager.updateSettings(sanitized);
 			this.postSettings(updated);
@@ -130,6 +159,12 @@ export class SettingsView implements vscode.WebviewViewProvider {
 				<h2>ElevenLabs</h2>
 				<label>API Key
 					<input type="password" name="elevenLabsApiKey" autocomplete="off" placeholder="elevenlabs_..." />
+				</label>
+				<label>Agent ID
+					<input type="text" name="elevenLabsAgentId" autocomplete="off" placeholder="agent_xxxxx" />
+					<small style="display: block; margin-top: 4px; color: #888; font-size: 0.9em;">
+						Get your Agent ID from the <a href="https://elevenlabs.io/app/agents" target="_blank" rel="noopener noreferrer">ElevenLabs dashboard</a>
+					</small>
 				</label>
 			</section>
 			<section>

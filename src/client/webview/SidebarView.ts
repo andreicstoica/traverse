@@ -50,6 +50,21 @@ interface IndexTestMessage {
 	type: 'index/test';
 }
 
+interface ToolOpenFileMessage {
+	type: 'tool/openFile';
+	payload?: { file?: string; startLine?: number; endLine?: number };
+}
+
+interface ToolFindSymbolMessage {
+	type: 'tool/findSymbol';
+	payload?: { query?: string };
+}
+
+interface ToolAnswerFollowupMessage {
+	type: 'tool/answerFollowup';
+	payload?: { answer?: string };
+}
+
 type SidebarInboundMessage =
 	| { type: 'sidebar/ready' }
 	| GenerateTraverseMessage
@@ -58,7 +73,10 @@ type SidebarInboundMessage =
 	| VoiceStartMessage
 	| VoiceStopMessage
 	| VoiceErrorMessage
-	| IndexTestMessage;
+	| IndexTestMessage
+	| ToolOpenFileMessage
+	| ToolFindSymbolMessage
+	| ToolAnswerFollowupMessage;
 
 export class SidebarView implements vscode.WebviewViewProvider {
 	private webviewView: vscode.WebviewView | null = null;
@@ -123,6 +141,15 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			case 'index/test':
 				void this.handleIndexTest();
 				break;
+			case 'tool/openFile':
+				void this.handleToolOpenFile(message.payload);
+				break;
+			case 'tool/findSymbol':
+				void this.handleToolFindSymbol(message.payload);
+				break;
+			case 'tool/answerFollowup':
+				void this.handleToolAnswerFollowup(message.payload);
+				break;
 			default:
 				console.warn('[SidebarView] Unknown message from webview', message);
 		}
@@ -138,6 +165,23 @@ export class SidebarView implements vscode.WebviewViewProvider {
 
 		const question = payload?.question?.trim() || 'Walk me through authentication';
 
+		// Start voice session early if available
+		if (this.deps.startVoiceSession) {
+			try {
+				const session = await this.deps.startVoiceSession();
+				if (session) {
+					this.postWebviewMessage('sidebar/voiceSession', { session });
+					this.appendLog('[Voice] Agent session connected.');
+				} else {
+					this.appendLog('[Voice] Agent session unavailable, using REST TTS fallback.');
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				console.warn('[SidebarView] Voice session start failed, continuing with REST fallback:', message);
+				this.appendLog(`[Voice] Agent session failed: ${message}. Using REST TTS fallback.`);
+			}
+		}
+
 		try {
 			const workspaceRoot = workspace.uri.fsPath;
 			const manager = this.deps.getConversationManager(workspaceRoot);
@@ -147,7 +191,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			this.currentConversationId = conversationId;
 			this.currentPlan = null;
 			this.currentStepIndex = -1;
-			this.postState('BUILDING_TRACE', { orb: 'thinking', status: `Building trace for “${question}”…` });
+			this.postState('BUILDING_TRACE', { orb: 'thinking', status: `Building trace for "${question}"…` });
 			this.appendLog(`[Prompt] Question: ${question}`);
 			this.postTraceOverview({ question, totalSteps: 0 });
 
@@ -384,8 +428,111 @@ export class SidebarView implements vscode.WebviewViewProvider {
 
 	private handleVoiceRuntimeError(message?: string): void {
 		const details = message ?? 'Realtime voice session reported an error.';
-		this.appendLog(`[Voice] ${details}`);
+		this.appendLog(`[Voice Debug] ${details}`);
 		this.postWebviewMessage('sidebar/voiceStatus', { state: 'error', message: details });
+	}
+
+	private async handleToolOpenFile(payload?: ToolOpenFileMessage['payload']): Promise<void> {
+		const file = payload?.file;
+		if (!file) {
+			this.appendLog('[Tool] openFile: No file path provided');
+			return;
+		}
+
+		const workspace = this.getPrimaryWorkspace();
+		if (!workspace) {
+			this.appendLog('[Tool] openFile: No workspace open');
+			return;
+		}
+
+		try {
+			const workspaceRoot = workspace.uri.fsPath;
+			const absolutePath = path.isAbsolute(file) ? file : path.join(workspaceRoot, file);
+			const doc = await vscode.workspace.openTextDocument(absolutePath);
+			const startLine = Math.max(0, (payload?.startLine ?? 1) - 1);
+			const endLine = Math.max(0, payload?.endLine ?? startLine + 1);
+			const range = new vscode.Range(
+				new vscode.Position(startLine, 0),
+				new vscode.Position(endLine, 0)
+			);
+
+			const editor = await vscode.window.showTextDocument(doc, {
+				preview: false,
+				viewColumn: vscode.ViewColumn.One,
+				preserveFocus: false,
+			});
+
+			editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+			editor.selection = new vscode.Selection(range.start, range.end);
+			this.appendLog(`[Tool] Opened file: ${file} (lines ${startLine + 1}-${endLine})`);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.appendLog(`[Tool] Failed to open file ${file}: ${message}`);
+		}
+	}
+
+	private async handleToolFindSymbol(payload?: ToolFindSymbolMessage['payload']): Promise<void> {
+		const query = payload?.query?.trim();
+		if (!query) {
+			this.appendLog('[Tool] findSymbol: No query provided');
+			return;
+		}
+
+		const workspace = this.getPrimaryWorkspace();
+		if (!workspace) {
+			this.appendLog('[Tool] findSymbol: No workspace open');
+			return;
+		}
+
+		try {
+			const workspaceRoot = workspace.uri.fsPath;
+			const manager = this.deps.getConversationManager(workspaceRoot);
+			const results = await manager.findRelevantSymbols(query, 5);
+			this.appendLog(`[Tool] Found ${results.length} symbols for "${query}"`);
+			
+			if (results.length > 0) {
+				const topResult = results[0];
+				if (topResult.file) {
+					// Open the top result
+					await this.handleToolOpenFile({
+						file: topResult.file,
+						startLine: topResult.startLine,
+						endLine: topResult.endLine,
+					});
+				}
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.appendLog(`[Tool] Failed to find symbol "${query}": ${message}`);
+		}
+	}
+
+	private async handleToolAnswerFollowup(payload?: ToolAnswerFollowupMessage['payload']): Promise<void> {
+		const answer = payload?.answer?.trim();
+		if (!answer) {
+			this.appendLog('[Tool] answerFollowup: No answer provided');
+			return;
+		}
+
+		// For now, just log the answer. In the future, this could trigger narration or update the conversation.
+		this.appendLog(`[Tool] Follow-up answer: ${answer}`);
+		
+		// If we have a voice session active, we could send this back to the agent
+		// For now, we'll rely on the REST TTS fallback if needed
+		if (this.deps.synthesizeSpeech) {
+			try {
+				const audioBase64 = await this.deps.synthesizeSpeech(answer);
+				if (audioBase64) {
+					this.postWebviewMessage('sidebar/playAudio', {
+						audioBase64,
+						stepIndex: -1,
+					});
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.appendLog(`[Tool] Failed to narrate follow-up answer: ${message}`);
+			}
+		}
 	}
 
 	private postWebviewMessage(type: string, payload?: unknown): void {
@@ -403,6 +550,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	private getHtml(webview: vscode.Webview): string {
 		const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'main.js'));
 		const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sidebar', 'styles.css'));
+		const elevenLabsSdkUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'elevenlabs-client.umd.js'));
 		const nonce = getNonce();
 
 		return `<!DOCTYPE html>
@@ -443,10 +591,8 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				<p class="traverse__logEmpty">Log updates will appear here.</p>
 			</div>
 		</section>
-		<section class="traverse__diagnostics">
-			<button id="indexButton" class="traverse__btn traverse__btn--ghost traverse__btn--sm" type="button">Run Index Test</button>
-		</section>
 	</div>
+	<script nonce="${nonce}" src="${elevenLabsSdkUri}"></script>
 	<script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
