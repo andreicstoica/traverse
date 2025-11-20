@@ -76,7 +76,18 @@ let totalSteps = 0;
 const narrationQueue = [];
 let narrationPlaying = false;
 const narrationAudio = new Audio();
+const SILENT_AUDIO_SRC = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=';
+let audioUnlocked = false;
+// Try to restore audio unlock state from localStorage (persists across sessions)
+try {
+	audioUnlocked = localStorage.getItem('traverse.audioUnlocked') === 'true';
+} catch (e) {
+	// localStorage might not be available in some contexts
+}
+let pendingAudioUnlock = false;
+let notifiedUnlockNeeded = false;
 let voiceConversation = null;
+let isUnlockingAudio = false;
 
 narrationAudio.addEventListener('ended', () => {
 	narrationPlaying = false;
@@ -84,23 +95,33 @@ narrationAudio.addEventListener('ended', () => {
 });
 
 narrationAudio.addEventListener('error', event => {
+	// Ignore errors during unlock attempts
+	if (isUnlockingAudio) {
+		return;
+	}
 	narrationPlaying = false;
 	appendLog(`[Voice] Playback error: ${event?.message ?? 'unknown error'}`);
-	playNextNarration();
+	// Only try to play next if we have items in queue
+	if (narrationQueue.length > 0) {
+		playNextNarration();
+	}
 });
 
 elements.askButton.addEventListener('click', () => {
+	handleUserInteraction();
 	void submitQuestion();
 });
 
 elements.askInput.addEventListener('keydown', event => {
 	if (event.key === 'Enter' && !event.shiftKey && !event.metaKey) {
 		event.preventDefault();
+		handleUserInteraction();
 		void submitQuestion();
 	}
 });
 
 elements.nextButton.addEventListener('click', () => {
+	handleUserInteraction();
 	if (currentState !== UIState.WALKING && currentState !== UIState.SPEAKING) {
 		return;
 	}
@@ -108,8 +129,13 @@ elements.nextButton.addEventListener('click', () => {
 });
 
 elements.restartButton.addEventListener('click', () => {
+	handleUserInteraction();
 	vscode.postMessage({ type: 'restart' });
 	setState(UIState.HOME_IDLE, 'Restarted. Ready when you are.');
+});
+
+['pointerdown', 'keydown'].forEach(eventName => {
+	window.addEventListener(eventName, handleUserInteraction, { passive: true });
 });
 
 
@@ -155,6 +181,9 @@ window.addEventListener('message', event => {
 			break;
 		case 'sidebar/playAudio':
 			handleNarration(payload);
+			break;
+		case 'sidebar/narrateToAgent':
+			handleAgentNarration(payload);
 			break;
 		case 'sidebar/voiceSession':
 			handleVoiceSession(payload?.session);
@@ -223,9 +252,9 @@ function handleConversationQuestion(question) {
 	appendLog(`[Prompt] Exploring: ${question}`);
 	
 	// If voice conversation is active, send text through it
-	if (voiceConversation) {
+	if (voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
 		try {
-			voiceConversation.sendText(question);
+			voiceConversation.sendUserMessage(question);
 			appendLog(`[Voice] Sent question to agent: ${question}`);
 		} catch (error) {
 			appendLog(`[Voice] Failed to send text to agent: ${error?.message ?? error}`);
@@ -252,6 +281,40 @@ function handleNarration(payload) {
 	}
 }
 
+function handleAgentNarration(payload) {
+	if (!payload?.text) {
+		return;
+	}
+	
+	// If agent session is active, send text to it
+	if (voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
+		try {
+			appendLog(`[Voice] Queued narration for step ${(payload.stepIndex ?? 0) + 1}.`);
+			// Small delay to let editor navigation settle
+			setTimeout(() => {
+				if (voiceConversation) {
+					voiceConversation.sendUserMessage(payload.text);
+					appendLog(`[Voice] Sent step ${(payload.stepIndex ?? 0) + 1} narration to agent.`);
+				}
+			}, 500); // 500ms delay for editor to catch up
+		} catch (error) {
+			appendLog(`[Voice] Failed to send narration to agent: ${error?.message ?? error}`);
+			// Fallback to REST TTS if agent fails
+			vscode.postMessage({ 
+				type: 'voice/narrateFallback', 
+				payload: { text: payload.text, stepIndex: payload.stepIndex } 
+			});
+		}
+	} else {
+		// No agent session, fallback to REST TTS
+		appendLog('[Voice] No agent session, using REST TTS fallback.');
+		vscode.postMessage({ 
+			type: 'voice/narrateFallback', 
+			payload: { text: payload.text, stepIndex: payload.stepIndex } 
+		});
+	}
+}
+
 function handleIndexStatus(payload) {
 	if (!payload?.message) {
 		return;
@@ -275,6 +338,14 @@ function playNextNarration() {
 		}
 		return;
 	}
+	if (!audioUnlocked) {
+		requestAudioUnlock();
+		if (!notifiedUnlockNeeded) {
+			appendLog('[Voice] Click inside the Traverse sidebar once to enable narration audio.');
+			notifiedUnlockNeeded = true;
+		}
+		return;
+	}
 	const next = narrationQueue.shift();
 	narrationPlaying = true;
 	setOrb('speaking');
@@ -285,7 +356,13 @@ function playNextNarration() {
 		.catch(error => {
 			appendLog(`[Voice] Playback failed: ${error?.message ?? error}`);
 			narrationPlaying = false;
-			playNextNarration();
+			const message = error?.message ?? '';
+			if (typeof message === 'string' && message.includes('user gesture')) {
+				audioUnlocked = false;
+				requestAudioUnlock();
+			} else {
+				playNextNarration();
+			}
 		});
 }
 
@@ -333,6 +410,48 @@ function updateControls() {
 	elements.restartButton.hidden = !showRestart;
 	elements.askButton.disabled = isBusy;
 	elements.askInput.disabled = isBusy;
+}
+
+function handleUserInteraction() {
+	if (!audioUnlocked && !pendingAudioUnlock) {
+		requestAudioUnlock();
+	}
+}
+
+function requestAudioUnlock() {
+	if (audioUnlocked || pendingAudioUnlock) {
+		return;
+	}
+	pendingAudioUnlock = true;
+	isUnlockingAudio = true;
+	narrationAudio.src = SILENT_AUDIO_SRC;
+	narrationAudio
+		.play()
+		.then(() => {
+			narrationAudio.pause();
+			narrationAudio.currentTime = 0;
+			narrationAudio.removeAttribute('src');
+			narrationAudio.load();
+			audioUnlocked = true;
+			// Persist audio unlock state to localStorage
+			try {
+				localStorage.setItem('traverse.audioUnlocked', 'true');
+			} catch (e) {
+				// Ignore localStorage errors
+			}
+			pendingAudioUnlock = false;
+			isUnlockingAudio = false;
+			notifiedUnlockNeeded = false;
+			appendLog('[Voice] Audio playback unlocked.');
+			if (narrationQueue.length && !narrationPlaying) {
+				playNextNarration();
+			}
+		})
+		.catch(error => {
+			pendingAudioUnlock = false;
+			isUnlockingAudio = false;
+			console.warn('[Voice] Audio unlock failed:', error);
+		});
 }
 
 async function handleVoiceSession(session) {

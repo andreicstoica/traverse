@@ -255,12 +255,16 @@ async function tokenSearch(
             }
 
             const pattern = keywords.join('|');
-            const rgOutput = execSync(`rg -n "${pattern}" --type ts --type js --type tsx --type jsx --type sql`, {
-                cwd: workspaceRoot,
-                encoding: 'utf-8',
-                maxBuffer: 10 * 1024 * 1024,
-                stdio: ['ignore', 'pipe', 'pipe'],
-            });
+            // Use -g (glob) instead of --type for better file matching
+            const rgOutput = execSync(
+                `rg -n "${pattern}" -g "*.ts" -g "*.tsx" -g "*.js" -g "*.jsx" -g "*.sql"`,
+                {
+                    cwd: workspaceRoot,
+                    encoding: 'utf-8',
+                    maxBuffer: 10 * 1024 * 1024,
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                }
+            );
 
             const lineMatches = new Map<number, number>();
             rgOutput.split('\n').forEach((line) => {

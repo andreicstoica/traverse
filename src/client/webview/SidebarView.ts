@@ -65,6 +65,11 @@ interface ToolAnswerFollowupMessage {
 	payload?: { answer?: string };
 }
 
+interface VoiceNarrateFallbackMessage {
+	type: 'voice/narrateFallback';
+	payload?: { text?: string; stepIndex?: number };
+}
+
 type SidebarInboundMessage =
 	| { type: 'sidebar/ready' }
 	| GenerateTraverseMessage
@@ -76,7 +81,8 @@ type SidebarInboundMessage =
 	| IndexTestMessage
 	| ToolOpenFileMessage
 	| ToolFindSymbolMessage
-	| ToolAnswerFollowupMessage;
+	| ToolAnswerFollowupMessage
+	| VoiceNarrateFallbackMessage;
 
 export class SidebarView implements vscode.WebviewViewProvider {
 	private webviewView: vscode.WebviewView | null = null;
@@ -149,6 +155,9 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				break;
 			case 'tool/answerFollowup':
 				void this.handleToolAnswerFollowup(message.payload);
+				break;
+			case 'voice/narrateFallback':
+				void this.handleVoiceNarrateFallback(message.payload);
 				break;
 			default:
 				console.warn('[SidebarView] Unknown message from webview', message);
@@ -256,27 +265,18 @@ export class SidebarView implements vscode.WebviewViewProvider {
 	}
 
 	private async narrateStep(step: TraceStepPayload): Promise<void> {
-		if (!this.deps.synthesizeSpeech) {
-			return;
-		}
 		const spokenText = (step.ttsText || step.summaryText || '').trim();
 		if (!spokenText) {
 			return;
 		}
-		try {
-			const audioBase64 = await this.deps.synthesizeSpeech(spokenText);
-			if (!audioBase64) {
-				return;
-			}
-			this.postWebviewMessage('sidebar/playAudio', {
-				audioBase64,
-				stepIndex: step.stepIndex,
-			});
-			this.appendLog(`[Voice] Narrating step ${step.stepIndex + 1}.`);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			this.appendLog(`[Voice] Failed to narrate: ${message}`);
-		}
+
+		// Send narration text to the agent session if available
+		// The agent will handle TTS and can answer follow-ups
+		this.postWebviewMessage('sidebar/narrateToAgent', {
+			text: spokenText,
+			stepIndex: step.stepIndex,
+		});
+		this.appendLog(`[Voice] Narrating step ${step.stepIndex + 1} via agent.`);
 	}
 
 	private async handleRestart(): Promise<void> {
@@ -489,7 +489,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 			const manager = this.deps.getConversationManager(workspaceRoot);
 			const results = await manager.findRelevantSymbols(query, 5);
 			this.appendLog(`[Tool] Found ${results.length} symbols for "${query}"`);
-			
+
 			if (results.length > 0) {
 				const topResult = results[0];
 				if (topResult.file) {
@@ -516,7 +516,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 
 		// For now, just log the answer. In the future, this could trigger narration or update the conversation.
 		this.appendLog(`[Tool] Follow-up answer: ${answer}`);
-		
+
 		// If we have a voice session active, we could send this back to the agent
 		// For now, we'll rely on the REST TTS fallback if needed
 		if (this.deps.synthesizeSpeech) {
@@ -532,6 +532,25 @@ export class SidebarView implements vscode.WebviewViewProvider {
 				const message = error instanceof Error ? error.message : String(error);
 				this.appendLog(`[Tool] Failed to narrate follow-up answer: ${message}`);
 			}
+		}
+	}
+
+	private async handleVoiceNarrateFallback(payload?: VoiceNarrateFallbackMessage['payload']): Promise<void> {
+		if (!this.deps.synthesizeSpeech || !payload?.text) {
+			return;
+		}
+		try {
+			const audioBase64 = await this.deps.synthesizeSpeech(payload.text);
+			if (!audioBase64) {
+				return;
+			}
+			this.postWebviewMessage('sidebar/playAudio', {
+				audioBase64,
+				stepIndex: payload.stepIndex ?? 0,
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.appendLog(`[Voice] Failed to narrate (fallback): ${message}`);
 		}
 	}
 
