@@ -93,14 +93,13 @@ export async function planTrace(
         totalSteps: orderedNodes.length,
     });
 
-    const steps: TraceStepPayload[] = [];
     const fileCache = new Map<string, string[]>();
 
-    for (let index = 0; index < orderedNodes.length; index++) {
-        const node = orderedNodes[index];
+    // Start all summary requests in parallel
+    const summaryPromises = orderedNodes.map(async (node, index) => {
         const meta = symbolMetadata.get(node.symbolId);
         if (!meta) {
-            continue;
+            return null;
         }
 
         const summary = await buildStepSummary(db, workspaceRoot, meta, fileCache);
@@ -119,9 +118,21 @@ export async function planTrace(
             score: node.score,
         };
 
-        steps.push(step);
-        if (options.onStep) {
-            await options.onStep(step);
+        return step;
+    });
+
+    // Wait for all summaries to complete
+    const summaryResults = await Promise.allSettled(summaryPromises);
+    const steps: TraceStepPayload[] = [];
+
+    // Process results in order, emitting step events sequentially
+    for (const result of summaryResults) {
+        if (result.status === 'fulfilled' && result.value !== null) {
+            const step = result.value;
+            steps.push(step);
+            if (options.onStep) {
+                await options.onStep(step);
+            }
         }
     }
 
