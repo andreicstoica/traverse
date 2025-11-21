@@ -3,6 +3,7 @@ import { execSync } from 'child_process';
 import * as path from 'path';
 import { embedText } from '../embeddings/pipeline';
 import { VEC_TABLE_NAME } from '../storage/sqliteStore';
+import { rerankWithLLM, type RerankCandidate } from './llmReranker';
 
 export interface SymbolScore {
     symbolId: number;
@@ -69,19 +70,26 @@ export async function retrieve(
         combined.set(symbolId, (combined.get(symbolId) || 0) + score * 0.05);
     });
 
-    // Get top K symbol IDs
-    const topSymbolIds = Array.from(combined.entries())
+    // Get initial pool of candidates (topK * 4) for re-ranking
+    const poolSize = topK * 4;
+    const poolSymbolIds = Array.from(combined.entries())
         .filter(([, score]) => score >= MIN_SCORE)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, topK)
+        .slice(0, poolSize)
         .map(([symbolId]) => symbolId);
 
-    // Enrich results with symbol details
+    if (poolSymbolIds.length === 0) {
+        return [];
+    }
+
+    // Fetch details AND text for re-ranking
     const symbolDetails = db.prepare(`
-        SELECT id, file, start_line, end_line, name, kind, layer
-        FROM symbols
-        WHERE id IN (${topSymbolIds.map(() => '?').join(',')})
-    `).all(topSymbolIds) as Array<{
+        SELECT s.id, s.file, s.start_line, s.end_line, s.name, s.kind, s.layer, c.text
+        FROM symbols s
+        LEFT JOIN chunks c ON c.symbol_id = s.id
+        WHERE s.id IN (${poolSymbolIds.map(() => '?').join(',')})
+        GROUP BY s.id
+    `).all(poolSymbolIds) as Array<{
         id: number;
         file: string;
         start_line: number;
@@ -89,15 +97,48 @@ export async function retrieve(
         name: string;
         kind: string;
         layer: string | null;
+        text: string;
     }>;
 
     const symbolMap = new Map(symbolDetails.map(s => [s.id, s]));
 
-    return topSymbolIds.map((symbolId): SymbolScore => {
-        const score = combined.get(symbolId) || 0;
+    // Prepare candidates for LLM
+    const candidates: RerankCandidate[] = symbolDetails.map(s => ({
+        id: s.id,
+        name: s.name,
+        file: s.file,
+        text: s.text || '',
+    }));
+
+    // Re-rank with LLM
+    let finalSymbolIds: number[] = [];
+    try {
+        finalSymbolIds = await rerankWithLLM(query, candidates, topK);
+    } catch (err) {
+        console.error('[HybridRetriever] Re-ranking failed, falling back to original scores:', err);
+        finalSymbolIds = poolSymbolIds.slice(0, topK);
+    }
+
+    // If LLM returns fewer than topK (or empty), fill with original top scores
+    if (finalSymbolIds.length < topK) {
+        const remaining = poolSymbolIds.filter(id => !finalSymbolIds.includes(id));
+        finalSymbolIds.push(...remaining.slice(0, topK - finalSymbolIds.length));
+    }
+
+    return finalSymbolIds.map((symbolId): SymbolScore => {
+        const score = combined.get(symbolId) || 0; // Keep original score for now
         const symbol = symbolMap.get(symbolId);
         if (!symbol) {
-            throw new Error(`Symbol ${symbolId} not found in database`);
+            // Should not happen if logic is correct
+            return {
+                symbolId,
+                score,
+                file: 'unknown',
+                startLine: 0,
+                endLine: 0,
+                name: 'unknown',
+                kind: 'unknown',
+            };
         }
         return {
             symbolId,

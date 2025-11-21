@@ -21,7 +21,7 @@ function initializeOpenAI(): void {
     openaiClient = new OpenAI({ apiKey });
 }
 
-function getOpenAIClient(): OpenAI {
+export function getOpenAIClient(): OpenAI {
     if (!openaiClient) {
         initializeOpenAI();
     }
