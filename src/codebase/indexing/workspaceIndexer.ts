@@ -5,6 +5,7 @@ import * as fsPromises from 'fs/promises';
 import type { Database as DatabaseType, Statement as StatementType } from 'better-sqlite3';
 import { extractChunks } from './chunking';
 import { embedText } from '../embeddings/pipeline';
+import { embeddingToJsonArray } from '../embeddings/vectorUtils';
 import { VEC_TABLE_NAME, EMBEDDING_DIM_META_KEY } from '../storage/sqliteStore';
 
 const DEFAULT_EXCLUDE_PATTERNS = [
@@ -20,10 +21,6 @@ const DEFAULT_EXCLUDE_PATTERNS = [
 interface FileMetadata {
     size: number;
     mtime: number;
-}
-
-function embeddingToBuffer(vec: Float32Array): Buffer {
-    return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
 }
 
 interface GitignorePattern {
@@ -192,18 +189,6 @@ async function findSourceFiles(workspaceRoot: string): Promise<string[]> {
     return files;
 }
 
-function hasVecModule(db: DatabaseType): boolean {
-    try {
-        // Try to use vec0 to verify it's loaded - attempt to create a minimal test table
-        // This is more reliable than querying sqlite_modules
-        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vec_test__ USING vec0(id INTEGER, embedding FLOAT[1])`);
-        db.exec(`DROP TABLE IF EXISTS __vec_test__`);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
 function hasVecTable(db: DatabaseType): boolean {
     const row = db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
@@ -217,10 +202,6 @@ function upsertEmbeddingDim(db: DatabaseType, dim: number): void {
 		VALUES (?, ?)
 	`).run(EMBEDDING_DIM_META_KEY, String(dim));
 }
-
-// Cache the vec0 availability check to avoid repeated warnings
-let vecModuleChecked = false;
-let vecModuleAvailable = false;
 
 function loadExistingChunkHashes(db: DatabaseType, filePath: string): Map<string, number> {
     const rows = db.prepare(`
@@ -303,20 +284,6 @@ function ensureVecTable(db: DatabaseType, dim: number): void {
         return;
     }
 
-    // Check if vec0 module is available before trying to create the table
-    // Cache the result to avoid repeated checks and warnings
-    if (!vecModuleChecked) {
-        vecModuleAvailable = hasVecModule(db);
-        vecModuleChecked = true;
-        if (!vecModuleAvailable) {
-            console.warn('vec0 module not available, skipping vec0 table creation (will use linear search)');
-        }
-    }
-
-    if (!vecModuleAvailable) {
-        return;
-    }
-
     const exists = hasVecTable(db);
     if (!exists) {
         try {
@@ -325,8 +292,8 @@ function ensureVecTable(db: DatabaseType, dim: number): void {
 				USING vec0(chunk_id INTEGER, embedding FLOAT[${dim}])
 			`);
         } catch (err) {
-            console.warn('Failed to create vec0 table, will use linear search:', err);
-            return;
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`Failed to create ${VEC_TABLE_NAME}: ${message}`);
         }
     }
 
@@ -386,6 +353,11 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             `).run(...stalePaths);
         }
         db.prepare(`
+            DELETE FROM chunk_fts WHERE rowid IN (
+                SELECT id FROM chunks WHERE file IN (${placeholders})
+            )
+        `).run(...stalePaths);
+        db.prepare(`
             DELETE FROM chunks WHERE file IN (${placeholders})
         `).run(...stalePaths);
         db.prepare(`
@@ -432,33 +404,16 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
         INSERT INTO chunk_fts (rowid, text) VALUES (?, ?)
     `);
 
-    let deleteFileVecEmbeddings: StatementType | null = hasVecTable(db)
-        ? db.prepare(`
-            DELETE FROM ${VEC_TABLE_NAME}
-            WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
-        `)
-        : null;
-    let insertEmbeddingVec: StatementType | null = hasVecTable(db)
-        ? db.prepare(`
-            INSERT OR REPLACE INTO ${VEC_TABLE_NAME} (chunk_id, embedding)
-            VALUES (?, ?)
-        `)
-        : null;
+    let deleteFileVecEmbeddings: StatementType | null = null;
+    let insertEmbeddingVec: StatementType | null = null;
+    let selectExistingEmbedding: StatementType | null = null;
     const ensureVecPrepared = (dim: number): void => {
-        // If statements are already prepared, we're good
         if (insertEmbeddingVec && deleteFileVecEmbeddings) {
             return;
         }
-        
-        // Try to create the vec table if it doesn't exist
+
         ensureVecTable(db, dim);
-        
-        // Only prepare statements if the vec0 table actually exists now
-        if (!hasVecTable(db)) {
-            return;
-        }
-        
-        // Prepare statements since table now exists
+
         deleteFileVecEmbeddings = db.prepare(`
             DELETE FROM ${VEC_TABLE_NAME}
             WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
@@ -467,11 +422,22 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             INSERT OR REPLACE INTO ${VEC_TABLE_NAME} (chunk_id, embedding)
             VALUES (?, ?)
         `);
+        selectExistingEmbedding = db.prepare(`
+            SELECT embedding FROM ${VEC_TABLE_NAME} WHERE chunk_id = ?
+        `);
     };
     const insertRelation = db.prepare(`
         INSERT INTO relations (src_sym, rel, dst_sym)
         VALUES (?, ?, ?)
     `);
+
+    const storedDimRow = db
+        .prepare(`SELECT value FROM metadata WHERE key = ?`)
+        .get(EMBEDDING_DIM_META_KEY) as { value: string } | undefined;
+    const storedDim = storedDimRow ? Number(storedDimRow.value) : null;
+    if (storedDim && !Number.isNaN(storedDim) && storedDim > 0) {
+        ensureVecPrepared(storedDim);
+    }
 
     // Create a single ts-morph project instance
     const project = new Project({
@@ -575,27 +541,21 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 // Insert into FTS table for text search
                 insertChunkFts.run(chunkId, chunk.text);
 
-                // Check if we have an existing embedding for this hash
+                // Reuse existing embedding if available
                 const existingChunkId = existingHashes.get(chunk.textHash);
-                if (existingChunkId) {
-                    // Reuse existing embedding by copying from the existing chunk
-                    // Reuse existing embedding by copying from the existing chunk
-                    const existingEmbedding = hasVecTable(db) ? db.prepare(`
-                        SELECT embedding as vec FROM ${VEC_TABLE_NAME} WHERE chunk_id = ?
-                    `).get(existingChunkId) as { vec: Buffer } | undefined : undefined;
-
-                    if (existingEmbedding) {
-                        // Copy the existing embedding to the new chunk
-                        insertEmbeddingVec?.run(chunkId, existingEmbedding.vec);
-                        continue; // Skip generating new embedding
+                if (existingChunkId && selectExistingEmbedding) {
+                    const existingEmbedding = selectExistingEmbedding.get(existingChunkId) as { embedding: string } | undefined;
+                    if (existingEmbedding && insertEmbeddingVec) {
+                        insertEmbeddingVec.run(chunkId, existingEmbedding.embedding);
+                        continue;
                     }
                 }
 
                 // Generate new embedding if we don't have an existing one
                 const embedding = hashToEmbedding.get(chunk.textHash);
-                if (embedding) {
-                    const vec = embeddingToBuffer(embedding);
-                    insertEmbeddingVec?.run(chunkId, vec);
+                if (embedding && insertEmbeddingVec) {
+                    const vecJson = embeddingToJsonArray(embedding);
+                    insertEmbeddingVec.run(chunkId, vecJson);
                 }
             }
 

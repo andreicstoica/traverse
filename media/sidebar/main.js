@@ -2,11 +2,33 @@ const vscode = acquireVsCodeApi();
 
 // Monkey-patch Audio to ensure elements are attached to DOM (required for some VS Code webview contexts)
 // This ensures both our direct usage and the ElevenLabs SDK's usage work correctly
+// Tracks instances to prevent DOM leaks by cleaning up temporary Audio elements
 const OriginalAudio = window.Audio;
+const permanentAudioInstances = new WeakSet();
+
 window.Audio = class extends OriginalAudio {
 	constructor(...args) {
 		super(...args);
-		document.body.appendChild(this);
+		// Only append if not already in DOM (prevents duplicates for reused instances)
+		if (!document.body.contains(this)) {
+			document.body.appendChild(this);
+		}
+		// Set up cleanup for temporary instances (ended or error events)
+		// Permanent instances (like narrationAudio) can opt out via markPermanent()
+		const cleanup = () => {
+			if (!permanentAudioInstances.has(this) && document.body.contains(this)) {
+				this.remove();
+			}
+		};
+		this.addEventListener('ended', cleanup, { once: true });
+		this.addEventListener('error', cleanup, { once: true });
+	}
+
+	// Method to mark an Audio instance as permanent (should not be auto-removed)
+	static markPermanent(instance) {
+		if (instance instanceof Audio) {
+			permanentAudioInstances.add(instance);
+		}
 	}
 };
 
@@ -87,6 +109,8 @@ const narrationQueue = [];
 let narrationPlaying = false;
 // Use our monkey-patched Audio which auto-attaches to DOM
 const narrationAudio = new Audio();
+// Mark as permanent since it's reused - don't auto-remove from DOM
+window.Audio.markPermanent(narrationAudio);
 const SILENT_AUDIO_SRC = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQQAAACAgICA';
 let audioUnlocked = false;
 // Try to restore audio unlock state from localStorage (persists across sessions)

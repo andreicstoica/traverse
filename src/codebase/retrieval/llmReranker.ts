@@ -13,7 +13,7 @@ export async function rerankWithLLM(
     topK: number
 ): Promise<number[]> {
     if (candidates.length === 0) {
-        return [];
+        throw new Error('LLM reranker requires at least one candidate.');
     }
 
     const client = getOpenAIClient();
@@ -50,14 +50,18 @@ ${candidatesText}
 
         const content = response.choices[0].message?.content;
         if (!content) {
-            console.warn('[LLM Reranker] Empty response from OpenAI');
-            return candidates.slice(0, topK).map(c => c.id); // Fallback
+            throw new Error('[LLM Reranker] Empty response from OpenAI');
         }
 
-        const result = JSON.parse(content) as { relevant_ids: number[] };
-        return result.relevant_ids || [];
+        const result = JSON.parse(content) as { relevant_ids?: number[] };
+        if (!Array.isArray(result?.relevant_ids) || result.relevant_ids.length === 0) {
+            throw new Error('[LLM Reranker] OpenAI returned no relevant IDs.');
+        }
+
+        return result.relevant_ids.slice(0, topK);
     } catch (err) {
-        console.error('[LLM Reranker] Failed to rerank:', err);
-        return candidates.slice(0, topK).map(c => c.id); // Fallback
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[LLM Reranker] Failed to rerank:', message);
+        throw new Error(`LLM reranker error: ${message}`);
     }
 }

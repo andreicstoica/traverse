@@ -2,6 +2,7 @@ import type { Database as DatabaseType } from 'better-sqlite3';
 import { execSync } from 'child_process';
 import * as path from 'path';
 import { embedText } from '../embeddings/pipeline';
+import { embeddingToJsonArray } from '../embeddings/vectorUtils';
 import { VEC_TABLE_NAME } from '../storage/sqliteStore';
 import { rerankWithLLM, type RerankCandidate } from './llmReranker';
 
@@ -79,16 +80,21 @@ export async function retrieve(
         .map(([symbolId]) => symbolId);
 
     if (poolSymbolIds.length === 0) {
-        return [];
+        throw new Error('No re-ranking candidates available.');
     }
 
     // Fetch details AND text for re-ranking
     const symbolDetails = db.prepare(`
-        SELECT s.id, s.file, s.start_line, s.end_line, s.name, s.kind, s.layer, c.text
+        SELECT s.id, s.file, s.start_line, s.end_line, s.name, s.kind, s.layer,
+            (
+                SELECT chunk_fts.text
+                FROM chunks c2
+                JOIN chunk_fts ON chunk_fts.rowid = c2.id
+                WHERE c2.symbol_id = s.id
+                LIMIT 1
+            ) AS snippet
         FROM symbols s
-        LEFT JOIN chunks c ON c.symbol_id = s.id
         WHERE s.id IN (${poolSymbolIds.map(() => '?').join(',')})
-        GROUP BY s.id
     `).all(poolSymbolIds) as Array<{
         id: number;
         file: string;
@@ -97,7 +103,7 @@ export async function retrieve(
         name: string;
         kind: string;
         layer: string | null;
-        text: string;
+        snippet: string | null;
     }>;
 
     const symbolMap = new Map(symbolDetails.map(s => [s.id, s]));
@@ -107,22 +113,13 @@ export async function retrieve(
         id: s.id,
         name: s.name,
         file: s.file,
-        text: s.text || '',
+        text: (s.snippet || '').slice(0, 1200),
     }));
 
     // Re-rank with LLM
-    let finalSymbolIds: number[] = [];
-    try {
-        finalSymbolIds = await rerankWithLLM(query, candidates, topK);
-    } catch (err) {
-        console.error('[HybridRetriever] Re-ranking failed, falling back to original scores:', err);
-        finalSymbolIds = poolSymbolIds.slice(0, topK);
-    }
-
-    // If LLM returns fewer than topK (or empty), fill with original top scores
-    if (finalSymbolIds.length < topK) {
-        const remaining = poolSymbolIds.filter(id => !finalSymbolIds.includes(id));
-        finalSymbolIds.push(...remaining.slice(0, topK - finalSymbolIds.length));
+    const finalSymbolIds = await rerankWithLLM(query, candidates, topK);
+    if (finalSymbolIds.length === 0) {
+        throw new Error('LLM reranker returned no results.');
     }
 
     return finalSymbolIds.map((symbolId): SymbolScore => {
@@ -174,18 +171,20 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 }
 
 async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: number): Promise<InternalSymbolScore[]> {
-    if (hasVecIndex(db)) {
-        try {
-            const vecResults = vectorSearchVec(db, queryVec, topK);
-            if (vecResults.length > 0) {
-                return vecResults;
-            }
-            console.warn('[HybridRetriever] vec0 table exists but returned no results');
-        } catch (err) {
-            console.warn('[HybridRetriever] Vector search via sqlite-vec failed:', err);
-        }
+    if (!hasVecIndex(db)) {
+        throw new Error(`${VEC_TABLE_NAME} is not initialized.`);
     }
-    return [];
+
+    try {
+        const vecResults = vectorSearchVec(db, queryVec, topK);
+        if (vecResults.length === 0) {
+            throw new Error('vec0 returned zero results.');
+        }
+        return vecResults;
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Vector search failed: ${message}`);
+    }
 }
 
 function hasVecIndex(db: DatabaseType): boolean {
@@ -195,12 +194,8 @@ function hasVecIndex(db: DatabaseType): boolean {
     return Boolean(row);
 }
 
-function vectorToJsonArray(vec: Float32Array): string {
-    return JSON.stringify(Array.from(vec));
-}
-
 function vectorSearchVec(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
-    const queryJson = vectorToJsonArray(queryVec);
+    const queryJson = embeddingToJsonArray(queryVec);
     const rows = db
         .prepare(`
 			SELECT c.symbol_id as symbolId, ev.distance as distance

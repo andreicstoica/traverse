@@ -19,22 +19,18 @@ export function openDatabase(workspaceRoot: string): DatabaseType {
 	db.pragma('journal_mode = WAL');
 	db.pragma('synchronous = NORMAL');
 
-	// Load sqlite-vec extension
 	try {
 		const vec0Path = getSqliteVecPath();
 		db.loadExtension(vec0Path);
 		console.error('[SQLiteStore] Successfully loaded sqlite-vec extension from:', vec0Path);
 
-		// Verify vec0 functionality with a test table
-		try {
-			db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vec_test__ USING vec0(id INTEGER, embedding FLOAT[3])`);
-			db.exec(`DROP TABLE IF EXISTS __vec_test__`);
-			console.error('[SQLiteStore] vec0 extension verified as functional');
-		} catch (err) {
-			console.error('[SQLiteStore] vec0 extension loaded but functionality test failed:', err);
-		}
+		// Verify vec0 functionality with a very small inline table
+		db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vec_test__ USING vec0(id INTEGER, embedding FLOAT[1])`);
+		db.exec(`DROP TABLE IF EXISTS __vec_test__`);
+		console.error('[SQLiteStore] vec0 extension verified as functional');
 	} catch (err) {
-		console.error('Failed to load sqlite-vec extension:', err);
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`Failed to initialize sqlite-vec extension: ${message}`);
 	}
 
 	ensureSchema(db);
@@ -114,7 +110,6 @@ function ensureSchema(db: DatabaseType): void {
 		// Table might not exist, ignore error
 	}
 
-	// Initialize vector table if dimension is known
 	try {
 		const storedDim = db
 			.prepare(`SELECT value FROM metadata WHERE key = ?`)
@@ -122,18 +117,14 @@ function ensureSchema(db: DatabaseType): void {
 
 		if (storedDim && !Number.isNaN(Number(storedDim.value))) {
 			const dim = Number(storedDim.value);
-			// Check if vec0 module is available (it should be loaded in openDatabase)
-			try {
-				db.exec(`
-					CREATE VIRTUAL TABLE IF NOT EXISTS ${VEC_TABLE_NAME}
-					USING vec0(chunk_id INTEGER, embedding FLOAT[${dim}])
-				`);
-				console.error(`[SQLiteStore] Initialized ${VEC_TABLE_NAME} with dim=${dim}`);
-			} catch (err) {
-				console.warn(`[SQLiteStore] Failed to initialize ${VEC_TABLE_NAME} (vec0 might not be loaded):`, err);
-			}
+			db.exec(`
+				CREATE VIRTUAL TABLE IF NOT EXISTS ${VEC_TABLE_NAME}
+				USING vec0(chunk_id INTEGER, embedding FLOAT[${dim}])
+			`);
+			console.error(`[SQLiteStore] Initialized ${VEC_TABLE_NAME} with dim=${dim}`);
 		}
 	} catch (err) {
-		console.warn('[SQLiteStore] Failed to check for existing embedding dimension:', err);
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`Failed to initialize ${VEC_TABLE_NAME}: ${message}`);
 	}
 }

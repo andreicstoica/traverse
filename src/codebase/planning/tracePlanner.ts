@@ -95,44 +95,49 @@ export async function planTrace(
 
     const fileCache = new Map<string, string[]>();
 
-    // Start all summary requests in parallel
-    const summaryPromises = orderedNodes.map(async (node, index) => {
-        const meta = symbolMetadata.get(node.symbolId);
-        if (!meta) {
-            return null;
-        }
+    const summaryPromises = orderedNodes.map((node, index) => {
+        return (async () => {
+            const meta = symbolMetadata.get(node.symbolId);
+            if (!meta) {
+                return null;
+            }
 
-        const summary = await buildStepSummary(db, workspaceRoot, meta, fileCache);
-        const step: TraceStepPayload = {
-            stepIndex: index,
-            symbolId: node.symbolId,
-            file: meta.file,
-            symbol: meta.symbol,
-            startLine: meta.startLine,
-            endLine: meta.endLine,
-            depth: node.depth,
-            role: classifyRole(node.symbolId, seeds, graphEdges),
-            summaryId: summary.summaryId,
-            summaryText: summary.summaryText,
-            ttsText: summary.ttsText,
-            score: node.score,
-        };
+            const summary = await buildStepSummary(db, workspaceRoot, meta, fileCache);
+            const step: TraceStepPayload = {
+                stepIndex: index,
+                symbolId: node.symbolId,
+                file: meta.file,
+                symbol: meta.symbol,
+                startLine: meta.startLine,
+                endLine: meta.endLine,
+                depth: node.depth,
+                role: classifyRole(node.symbolId, seeds, graphEdges),
+                summaryId: summary.summaryId,
+                summaryText: summary.summaryText,
+                ttsText: summary.ttsText,
+                score: node.score,
+            };
 
-        return step;
+            return step;
+        })();
     });
 
-    // Wait for all summaries to complete
     const summaryResults = await Promise.allSettled(summaryPromises);
-    const steps: TraceStepPayload[] = [];
+    summaryResults.forEach((result) => {
+        if (result.status === 'rejected') {
+            console.error('[TracePlanner] Step summary failed:', result.reason);
+        }
+    });
+    const steps: TraceStepPayload[] = summaryResults
+        .filter((result): result is PromiseFulfilledResult<TraceStepPayload | null> => result.status === 'fulfilled')
+        .map((result) => result.value)
+        .filter((step): step is TraceStepPayload => step !== null)
+        .sort((a, b) => a.stepIndex - b.stepIndex);
 
-    // Process results in order, emitting step events sequentially
-    for (const result of summaryResults) {
-        if (result.status === 'fulfilled' && result.value !== null) {
-            const step = result.value;
-            steps.push(step);
-            if (options.onStep) {
-                await options.onStep(step);
-            }
+    // Invoke onStep callbacks in the correct order after sorting
+    if (options.onStep) {
+        for (const step of steps) {
+            await options.onStep(step);
         }
     }
 
