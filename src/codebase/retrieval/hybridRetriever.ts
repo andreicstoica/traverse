@@ -2,6 +2,7 @@ import type { Database as DatabaseType } from 'better-sqlite3';
 import { execSync } from 'child_process';
 import * as path from 'path';
 import { embedText } from '../embeddings/pipeline';
+import { VEC_TABLE_NAME } from '../storage/sqliteStore';
 
 export interface SymbolScore {
     symbolId: number;
@@ -19,9 +20,10 @@ export interface InternalSymbolScore {
     score: number;
 }
 
-const VEC_TABLE_NAME = 'embeddings_vec';
+
 const GRAPH_MAX_DEPTH = 3;
 const GRAPH_MAX_DEPTH_CROSS_LAYER = 5; // Allow deeper traversal for cross-layer edges
+const MIN_SCORE = 0.01; // Minimum score to be included in results
 
 export async function retrieve(
     db: DatabaseType,
@@ -69,6 +71,7 @@ export async function retrieve(
 
     // Get top K symbol IDs
     const topSymbolIds = Array.from(combined.entries())
+        .filter(([, score]) => score >= MIN_SCORE)
         .sort((a, b) => b[1] - a[1])
         .slice(0, topK)
         .map(([symbolId]) => symbolId);
@@ -136,12 +139,12 @@ async function vectorSearch(db: DatabaseType, queryVec: Float32Array, topK: numb
             if (vecResults.length > 0) {
                 return vecResults;
             }
-            console.warn('[HybridRetriever] vec0 table exists but returned no results, falling back to linear scan');
+            console.warn('[HybridRetriever] vec0 table exists but returned no results');
         } catch (err) {
-            console.warn('[HybridRetriever] Vector search via sqlite-vec failed, falling back to linear scan:', err);
+            console.warn('[HybridRetriever] Vector search via sqlite-vec failed:', err);
         }
     }
-    return vectorSearchLinear(db, queryVec, topK);
+    return [];
 }
 
 function hasVecIndex(db: DatabaseType): boolean {
@@ -174,41 +177,7 @@ function vectorSearchVec(db: DatabaseType, queryVec: Float32Array, topK: number)
     }));
 }
 
-function vectorSearchLinear(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
-    const rows = db.prepare(`
-		SELECT c.symbol_id as symbolId, e.dim as dim, e.vec as vec
-		FROM embeddings e
-		JOIN chunks c ON c.id = e.chunk_id
-	`).all() as Array<{ symbolId: number; dim: number; vec: Buffer }>;
 
-    if (rows.length === 0) {
-        return [];
-    }
-
-    const scores = new Map<number, number>();
-    for (const row of rows) {
-        if (row.dim !== queryVec.length) {
-            continue;
-        }
-
-        const embedding = new Float32Array(row.vec.buffer, row.vec.byteOffset, row.dim);
-
-        const similarity = cosineSimilarity(queryVec, embedding);
-        if (!Number.isFinite(similarity)) {
-            continue;
-        }
-
-        const current = scores.get(row.symbolId);
-        if (current === undefined || similarity > current) {
-            scores.set(row.symbolId, similarity);
-        }
-    }
-
-    return Array.from(scores.entries())
-        .map(([symbolId, score]) => ({ symbolId, score }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, topK);
-}
 
 async function tokenSearch(
     db: DatabaseType,
@@ -393,8 +362,15 @@ function computeGraphBoost(
         return [];
     }
 
-    // Fetch layer information for cross-layer traversal
-    const layerMap = fetchSymbolLayers(db, Array.from(candidateIds));
+    // Collect all unique nodes involved in the graph (candidates + neighbors)
+    const allNodeIds = new Set<number>();
+    edges.forEach(({ src, dst }) => {
+        allNodeIds.add(src);
+        allNodeIds.add(dst);
+    });
+
+    // Fetch layer information for ALL nodes in the graph
+    const layerMap = fetchSymbolLayers(db, Array.from(allNodeIds));
 
     const adjacency = new Map<number, Set<number>>();
     const addEdge = (from: number, to: number): void => {
@@ -422,42 +398,53 @@ function computeGraphBoost(
         return [];
     }
 
-    const queue: Array<{ id: number; dist: number }> = [];
+    const queue: Array<{ id: number; dist: number; crossedLayer: boolean }> = [];
     const visited = new Map<number, number>();
     seeds.forEach((seed) => {
         visited.set(seed, 0);
-        queue.push({ id: seed, dist: 0 });
+        queue.push({ id: seed, dist: 0, crossedLayer: false });
     });
 
     while (queue.length > 0) {
-        const { id, dist } = queue.shift()!;
-        const maxDepth = dist >= GRAPH_MAX_DEPTH ? GRAPH_MAX_DEPTH_CROSS_LAYER : GRAPH_MAX_DEPTH;
+        const { id, dist, crossedLayer } = queue.shift()!;
 
-        if (dist >= maxDepth) {
-            continue;
-        }
+        const currentLayer = layerMap.get(id);
         const neighbors = adjacency.get(id);
         if (!neighbors) {
             continue;
         }
+
         neighbors.forEach((neighbor) => {
+            const neighborLayer = layerMap.get(neighbor);
+            const isLayerChange = currentLayer !== undefined && neighborLayer !== undefined && currentLayer !== neighborLayer;
+            const nextCrossedLayer = crossedLayer || isLayerChange;
+            const limit = nextCrossedLayer ? GRAPH_MAX_DEPTH_CROSS_LAYER : GRAPH_MAX_DEPTH;
+
             const nextDist = dist + 1;
+
+            if (nextDist > limit) {
+                return;
+            }
+
             const existing = visited.get(neighbor);
             if (existing !== undefined && existing <= nextDist) {
                 return;
             }
+
             visited.set(neighbor, nextDist);
-            queue.push({ id: neighbor, dist: nextDist });
+            queue.push({ id: neighbor, dist: nextDist, crossedLayer: nextCrossedLayer });
         });
     }
 
     const scores = new Map<number, number>();
     visited.forEach((distance, id) => {
-        if (!candidateIds.has(id)) {
-            return;
-        }
-        const maxAllowedDepth = GRAPH_MAX_DEPTH; // Use base depth for scoring
+        const maxAllowedDepth = GRAPH_MAX_DEPTH; // Use base depth for scoring normalization
         if (distance > maxAllowedDepth) {
+            // Penalize distant nodes slightly more but still include them
+            const score = 0.1 * (1 - (distance - maxAllowedDepth) / (GRAPH_MAX_DEPTH_CROSS_LAYER - maxAllowedDepth + 1));
+            if (score > 0) {
+                scores.set(id, score);
+            }
             return;
         }
         const score = 1 - distance / (maxAllowedDepth + 1);
