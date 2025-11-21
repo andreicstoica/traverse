@@ -1,5 +1,15 @@
 const vscode = acquireVsCodeApi();
 
+// Monkey-patch Audio to ensure elements are attached to DOM (required for some VS Code webview contexts)
+// This ensures both our direct usage and the ElevenLabs SDK's usage work correctly
+const OriginalAudio = window.Audio;
+window.Audio = class extends OriginalAudio {
+	constructor(...args) {
+		super(...args);
+		document.body.appendChild(this);
+	}
+};
+
 const UIState = {
 	HOME_IDLE: 'HOME_IDLE',
 	BUILDING_TRACE: 'BUILDING_TRACE',
@@ -75,8 +85,9 @@ let orbState = 'idle';
 let totalSteps = 0;
 const narrationQueue = [];
 let narrationPlaying = false;
+// Use our monkey-patched Audio which auto-attaches to DOM
 const narrationAudio = new Audio();
-const SILENT_AUDIO_SRC = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=';
+const SILENT_AUDIO_SRC = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQQAAACAgICA';
 let audioUnlocked = false;
 // Try to restore audio unlock state from localStorage (persists across sessions)
 try {
@@ -348,6 +359,11 @@ function playNextNarration() {
 		return;
 	}
 	if (!audioUnlocked) {
+		// If already unlocking (e.g. from user interaction), just wait.
+		// The unlock callback will trigger playback when ready.
+		if (pendingAudioUnlock) {
+			return;
+		}
 		requestAudioUnlock();
 		if (!notifiedUnlockNeeded) {
 			appendLog('[Voice] Click inside the Traverse sidebar once to enable narration audio.');
@@ -459,7 +475,12 @@ function requestAudioUnlock() {
 		.catch(error => {
 			pendingAudioUnlock = false;
 			isUnlockingAudio = false;
+			const message = error?.message ?? String(error);
 			console.warn('[Voice] Audio unlock failed:', error);
+			// Only log to UI if it's not a user-gesture error (which is expected before interaction)
+			if (!message.includes('user gesture')) {
+				appendLog(`[Voice Debug] Audio unlock failed: ${message}`);
+			}
 		});
 }
 

@@ -576,7 +576,7 @@ export class SidebarView implements vscode.WebviewViewProvider {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource}; connect-src ${webview.cspSource} https://api.elevenlabs.io https://*.elevenlabs.io https://*.livekit.cloud wss://api.elevenlabs.io wss://*.elevenlabs.io wss://*.livekit.cloud; media-src ${webview.cspSource} blob:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource} 'unsafe-inline'; connect-src ${webview.cspSource} https://api.elevenlabs.io https://*.elevenlabs.io https://*.livekit.cloud wss://api.elevenlabs.io wss://*.elevenlabs.io wss://*.livekit.cloud; media-src ${webview.cspSource} blob: data:;" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="${styleUri}">
 <title>Traverse Sidebar</title>
