@@ -10,44 +10,44 @@ const UIState = {
 
 const ORB_ART = {
 	idle: [
-		'        ______        ',
-		"     .'        '.     ",
-		'   /    (o   o)   \\   ',
-		'  |      ____      |  ',
-		'  |     /    \\     |  ',
-		'   \\    \\____/    /   ',
-		"     '.        .'     ",
-		'        ------        ',
+		'                ',
+		'      .---.     ',
+		'     /     \\    ',
+		'    |       |   ',
+		'     \\     /    ',
+		'      \'---\'     ',
+		'                ',
+		'                ',
 	].join('\n'),
 	thinking: [
-		'       .-""""-.       ',
-		"    .'  .::::.  '.    ",
-		'   /   :::::::   \\   ',
-		'  |   .:::::::.   |  ',
-		"  |   ':::::::'   |  ",
-		"   \\   ':::::'   /   ",
-		"    '.  ':::'  .'    ",
-		'       `-....-`       ',
+		'                ',
+		'      .---.     ',
+		'     / . . \\    ',
+		'    | . . . |   ',
+		'     \\ . . /    ',
+		'      \'---\'     ',
+		'                ',
+		'                ',
 	].join('\n'),
 	walking: [
-		'      ___====___      ',
-		"   .'`  //\\\\  `'.   ",
-		'  /    //  \\\\    \\  ',
-		' |    // () \\\\    | ',
-		' |   //  ()  \\\\   | ',
-		'  \\  \\\\  __  //  /  ',
-		"   '. \\\\____// .'   ",
-		'      ---------       ',
+		'                ',
+		'      .---.     ',
+		'   < /     \\    ',
+		'  < |       |   ',
+		'   < \\     /    ',
+		'      \'---\'     ',
+		'                ',
+		'                ',
 	].join('\n'),
 	speaking: [
-		'      ___====___      ',
-		"   .'   /\\  /\\   '.   ",
-		'  /    /  \\/  \\    \\  ',
-		' |    |  ()   |    | ',
-		' |    |   ()  |    | ',
-		'  \\    \\  /\\ /    /  ',
-		"   '.   \\/  \\/   .'   ",
-		'      ---------       ',
+		'      ( )       ',
+		'    ( .---. )   ',
+		'   ( /     \\ )  ',
+		'  ( |       | ) ',
+		'   ( \\     / )  ',
+		'    ( \'---\' )   ',
+		'      ( )       ',
+		'                ',
 	].join('\n'),
 };
 
@@ -252,7 +252,7 @@ function handleConversationQuestion(question) {
 	setOrb('thinking');
 	setState(UIState.BUILDING_TRACE, `Building trace for "${question}"…`);
 	appendLog(`[Prompt] Exploring: ${question}`);
-	
+
 	// If voice conversation is active, send text through it
 	if (voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
 		try {
@@ -287,7 +287,7 @@ function handleAgentNarration(payload) {
 	if (!payload?.text) {
 		return;
 	}
-	
+
 	// If agent session is ready and active, send text to it
 	if (agentSessionReady && voiceConversation && typeof voiceConversation.sendUserMessage === 'function') {
 		try {
@@ -302,9 +302,9 @@ function handleAgentNarration(payload) {
 		} catch (error) {
 			appendLog(`[Voice] Failed to send narration to agent: ${error?.message ?? error}`);
 			// Fallback to REST TTS if agent fails
-			vscode.postMessage({ 
-				type: 'voice/narrateFallback', 
-				payload: { text: payload.text, stepIndex: payload.stepIndex } 
+			vscode.postMessage({
+				type: 'voice/narrateFallback',
+				payload: { text: payload.text, stepIndex: payload.stepIndex }
 			});
 		}
 	} else if (voiceConversation && !agentSessionReady) {
@@ -317,9 +317,9 @@ function handleAgentNarration(payload) {
 	} else {
 		// No agent session, fallback to REST TTS
 		appendLog('[Voice] No agent session, using REST TTS fallback.');
-		vscode.postMessage({ 
-			type: 'voice/narrateFallback', 
-			payload: { text: payload.text, stepIndex: payload.stepIndex } 
+		vscode.postMessage({
+			type: 'voice/narrateFallback',
+			payload: { text: payload.text, stepIndex: payload.stepIndex }
 		});
 	}
 }
@@ -487,7 +487,7 @@ async function handleVoiceSession(session) {
 			}
 			voiceConversation = null;
 		}
-		
+
 		// Reset session state
 		agentSessionReady = false;
 		pendingNarrationQueue.length = 0;
@@ -513,9 +513,9 @@ async function handleVoiceSession(session) {
 						} catch (error) {
 							appendLog(`[Voice] Failed to send queued narration to agent: ${error?.message ?? error}`);
 							// Fallback to REST TTS if agent fails
-							vscode.postMessage({ 
-								type: 'voice/narrateFallback', 
-								payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex } 
+							vscode.postMessage({
+								type: 'voice/narrateFallback',
+								payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex }
 							});
 						}
 					}
@@ -567,9 +567,9 @@ async function handleVoiceSession(session) {
 		while (pendingNarrationQueue.length > 0) {
 			const queuedNarration = pendingNarrationQueue.shift();
 			if (queuedNarration) {
-				vscode.postMessage({ 
-					type: 'voice/narrateFallback', 
-					payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex } 
+				vscode.postMessage({
+					type: 'voice/narrateFallback',
+					payload: { text: queuedNarration.text, stepIndex: queuedNarration.stepIndex }
 				});
 			}
 		}
