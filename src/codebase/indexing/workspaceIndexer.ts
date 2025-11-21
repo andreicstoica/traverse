@@ -444,39 +444,29 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
             VALUES (?, ?)
         `)
         : null;
-    if (!deleteFileVecEmbeddings) {
-        deleteFileVecEmbeddings = db.prepare(`
-                DELETE FROM ${VEC_TABLE_NAME}
-                WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
-            `);
-    }
-    if (!insertEmbeddingVec) {
-        insertEmbeddingVec = db.prepare(`
-                INSERT OR REPLACE INTO ${VEC_TABLE_NAME} (chunk_id, embedding)
-                VALUES (?, ?)
-            `);
-    }
     const ensureVecPrepared = (dim: number): void => {
+        // If statements are already prepared, we're good
         if (insertEmbeddingVec && deleteFileVecEmbeddings) {
             return;
         }
+        
+        // Try to create the vec table if it doesn't exist
         ensureVecTable(db, dim);
-        // Only prepare statements if the vec0 table actually exists
+        
+        // Only prepare statements if the vec0 table actually exists now
         if (!hasVecTable(db)) {
             return;
         }
-        if (!deleteFileVecEmbeddings) {
-            deleteFileVecEmbeddings = db.prepare(`
-                DELETE FROM ${VEC_TABLE_NAME}
-                WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
-            `);
-        }
-        if (!insertEmbeddingVec) {
-            insertEmbeddingVec = db.prepare(`
-                INSERT OR REPLACE INTO ${VEC_TABLE_NAME} (chunk_id, embedding)
-                VALUES (?, ?)
-            `);
-        }
+        
+        // Prepare statements since table now exists
+        deleteFileVecEmbeddings = db.prepare(`
+            DELETE FROM ${VEC_TABLE_NAME}
+            WHERE chunk_id IN (SELECT id FROM chunks WHERE file = ?)
+        `);
+        insertEmbeddingVec = db.prepare(`
+            INSERT OR REPLACE INTO ${VEC_TABLE_NAME} (chunk_id, embedding)
+            VALUES (?, ?)
+        `);
     };
     const insertRelation = db.prepare(`
         INSERT INTO relations (src_sym, rel, dst_sym)
