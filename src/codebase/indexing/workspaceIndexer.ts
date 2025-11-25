@@ -537,6 +537,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                     chunk.textHash
                 );
                 const chunkId = chunkResult.lastInsertRowid as number;
+                const chunkRowId = BigInt(chunkId); // vec0 requires integer-typed binding
 
                 // Insert into FTS table for text search
                 insertChunkFts.run(chunkId, chunk.text);
@@ -546,7 +547,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 if (existingChunkId && selectExistingEmbedding) {
                     const existingEmbedding = selectExistingEmbedding.get(existingChunkId) as { embedding: string } | undefined;
                     if (existingEmbedding && insertEmbeddingVec) {
-                        insertEmbeddingVec.run(chunkId, existingEmbedding.embedding);
+                        insertEmbeddingVec.run(chunkRowId, existingEmbedding.embedding);
                         continue;
                     }
                 }
@@ -555,7 +556,7 @@ export async function indexWorkspace(workspaceRoot: string, db: DatabaseType): P
                 const embedding = hashToEmbedding.get(chunk.textHash);
                 if (embedding && insertEmbeddingVec) {
                     const vecJson = embeddingToJsonArray(embedding);
-                    insertEmbeddingVec.run(chunkId, vecJson);
+                    insertEmbeddingVec.run(chunkRowId, vecJson);
                 }
             }
 

@@ -17,7 +17,7 @@ export async function rerankWithLLM(
     }
 
     const client = getOpenAIClient();
-    const model = 'gpt-5.1-mini'; // Fast, cheap, smart enough
+    const model = 'gpt-5-mini';
 
     // Prepare candidates for the prompt
     const candidatesText = candidates
@@ -45,7 +45,8 @@ ${candidatesText}
             model,
             messages: [{ role: 'user', content: prompt }],
             response_format: { type: 'json_object' },
-            temperature: 0, // Deterministic
+            // gpt-5-mini only supports default temperature=1
+            temperature: 1,
         });
 
         const content = response.choices[0].message?.content;

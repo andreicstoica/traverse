@@ -196,16 +196,17 @@ function hasVecIndex(db: DatabaseType): boolean {
 
 function vectorSearchVec(db: DatabaseType, queryVec: Float32Array, topK: number): InternalSymbolScore[] {
     const queryJson = embeddingToJsonArray(queryVec);
+    const limit = Number.isFinite(topK) && topK > 0 ? Math.floor(topK) : 10;
     const rows = db
         .prepare(`
 			SELECT c.symbol_id as symbolId, ev.distance as distance
 			FROM ${VEC_TABLE_NAME} ev
 			JOIN chunks c ON c.id = ev.chunk_id
-			WHERE ev.embedding MATCH ?
+			WHERE ev.embedding MATCH ? AND k = ?
 			ORDER BY ev.distance
 			LIMIT ?
 		`)
-        .all(queryJson, topK) as Array<{ symbolId: number; distance: number }>;
+        .all(queryJson, limit, limit) as Array<{ symbolId: number; distance: number }>;
 
     return rows.map(({ symbolId, distance }) => ({
         symbolId,
