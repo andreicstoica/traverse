@@ -64,7 +64,8 @@ body {
 	border-radius: 1rem;
 	background: rgba(255, 255, 255, 0.02);
 	border: 1px dashed rgba(255, 255, 255, 0.1);
-	animation: orbFloat 4s ease-in-out infinite;
+	animation: orbPulse 4s ease-in-out infinite;
+	text-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
 }
 
 .orb[data-orb-state='thinking'] {
@@ -79,15 +80,17 @@ body {
 	animation-duration: 1.5s;
 }
 
-@keyframes orbFloat {
-	0% {
-		transform: translateY(0);
-	}
-	50% {
-		transform: translateY(-10px);
-	}
+@keyframes orbPulse {
+
+	0%,
 	100% {
-		transform: translateY(0);
+		opacity: 0.8;
+		text-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
+	}
+
+	50% {
+		opacity: 1;
+		text-shadow: 0 0 15px rgba(255, 255, 255, 0.4), 0 0 25px rgba(255, 255, 255, 0.1);
 	}
 }
 
@@ -147,6 +150,10 @@ body {
 .traverse__btn--sm {
 	font-size: 0.75rem;
 	padding: 0.25rem 0.75rem;
+}
+
+.traverse__btn--inverted {
+	color: var(--vscode-button-secondaryForeground, var(--vscode-editor-background));
 }
 
 .traverse__input {

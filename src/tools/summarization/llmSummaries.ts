@@ -7,8 +7,8 @@ let chunkSummaryTableReady = false;
 
 const DEFAULT_SUMMARY_MODEL = 'gpt-5-mini';
 const CHUNK_TOKEN_LIMITS = [4000, 2500, 1500];
-const DEFAULT_MAX_COMPLETION_TOKENS = 512;
-const COMPLETION_TOKEN_BUDGETS = [DEFAULT_MAX_COMPLETION_TOKENS, 320];
+const DEFAULT_MAX_COMPLETION_TOKENS = 2000;
+const COMPLETION_TOKEN_BUDGETS = [DEFAULT_MAX_COMPLETION_TOKENS, 1000];
 
 type ChatCompletionResponse = OpenAI.Chat.ChatCompletion;
 type FinishReason = ChatCompletionResponse['choices'][number]['finish_reason'];
@@ -21,7 +21,7 @@ function initializeOpenAI(): void {
     openaiClient = new OpenAI({ apiKey });
 }
 
-function getOpenAIClient(): OpenAI {
+export function getOpenAIClient(): OpenAI {
     if (!openaiClient) {
         initializeOpenAI();
     }
@@ -67,9 +67,10 @@ export async function summarizeChunk(
         : '';
 
     const instructions = [
-        'Summarize this code snippet in one cohesive paragraph (4-6 sentences).',
-        'Explain the primary responsibility, important inputs/outputs, and any notable side effects.',
-        'Reference neighboring symbols if they provide useful context and return plain text only.',
+        'Provide a concise, high-level overview of this code in 2-3 sentences, as if explaining it verbally to a mid-career engineer.',
+        'Focus on the main purpose, key architecture decisions, and notable side effects.',
+        'Skip low-level implementation details unless they are critical to understanding the component.',
+        'Use clear, conversational language suitable for voice narration.',
     ].join(' ');
 
     const supportsTemperatureTuning = model !== 'gpt-5-mini';
@@ -123,6 +124,13 @@ export async function summarizeChunk(
                 };
 
                 if (finishReason === 'length') {
+                    // If we have a summary but it was truncated, it might still be useful if it's long enough.
+                    // But for now, we'll just warn and return it if it's substantial, or retry if it's too short.
+                    if (summary && summary.length > 100) {
+                        console.warn('[Summarization] Response truncated but likely usable:', logPayload);
+                        persistSummary(db, textHash, summary);
+                        return summary;
+                    }
                     console.warn('[Summarization] Response truncated, retrying with tighter limits:', logPayload);
                     lastError = new Error(`OpenAI returned empty summary: ${reason}`);
                     continue;

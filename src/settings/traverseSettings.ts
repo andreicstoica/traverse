@@ -4,12 +4,14 @@ import { execSync } from 'child_process';
 export interface TraverseSettings {
 	openaiApiKey: string;
 	elevenLabsApiKey: string;
+	elevenLabsAgentId: string;
 	nodeRuntimePath?: string;
 }
 
 export const DEFAULT_SETTINGS: TraverseSettings = {
 	openaiApiKey: '',
 	elevenLabsApiKey: '',
+	elevenLabsAgentId: '',
 	nodeRuntimePath: '',
 };
 
@@ -21,9 +23,8 @@ const SECRET_KEYS = {
 
 const FIXED_ENV = {
 	OPENAI_MODEL: 'gpt-5-mini',
-	ELEVENLABS_MODEL: 'eleven_multilingual_v3',
-	ELEVENLABS_VOICE_ID: 'UEKYgullGqaF0keqT8Bud',
-	ELEVENLABS_AGENT_ID: '',
+	ELEVENLABS_MODEL: 'eleven_multilingual_v2',
+	ELEVENLABS_VOICE_ID: '21m00Tcm4TlvDq8ikWAM',
 	EMBEDDING_MODEL: 'Xenova/bge-small-en-v1.5',
 	TRAVERSE_INDEX_PATH: '.traverse/index.sqlite',
 } as const;
@@ -87,13 +88,15 @@ export class TraverseSettingsManager {
 			...stored,
 			openaiApiKey,
 			elevenLabsApiKey,
+			elevenLabsAgentId: stored.elevenLabsAgentId ?? '',
 			nodeRuntimePath: stored.nodeRuntimePath ?? '',
 		};
 	}
 
 	private async persistSettings(settings: TraverseSettings): Promise<void> {
-		const { openaiApiKey, elevenLabsApiKey, nodeRuntimePath } = settings;
+		const { openaiApiKey, elevenLabsApiKey, elevenLabsAgentId, nodeRuntimePath } = settings;
 		await this.context.globalState.update(STORAGE_KEY, {
+			elevenLabsAgentId: elevenLabsAgentId ?? '',
 			nodeRuntimePath: nodeRuntimePath ?? '',
 		});
 		await this.storeSecret(SECRET_KEYS.openai, openaiApiKey);
@@ -109,8 +112,16 @@ export class TraverseSettingsManager {
 	}
 
 	private applyToEnv(settings: TraverseSettings): void {
-		process.env.OPENAI_API_KEY = settings.openaiApiKey || '';
-		process.env.ELEVENLABS_API_KEY = settings.elevenLabsApiKey || '';
+		if (settings.openaiApiKey) {
+			process.env.OPENAI_API_KEY = settings.openaiApiKey;
+		}
+		if (settings.elevenLabsApiKey) {
+			process.env.ELEVENLABS_API_KEY = settings.elevenLabsApiKey;
+		}
+		if (settings.elevenLabsAgentId) {
+			process.env.ELEVENLABS_AGENT_ID = settings.elevenLabsAgentId;
+		}
+
 		const runtimePath = settings.nodeRuntimePath?.trim();
 		if (runtimePath) {
 			process.env.TRAVERSE_NODE_RUNTIME = runtimePath;
@@ -135,7 +146,7 @@ export class TraverseSettingsManager {
 	}
 }
 
-const SETTINGS_KEYS: (keyof TraverseSettings)[] = ['openaiApiKey', 'elevenLabsApiKey', 'nodeRuntimePath'];
+const SETTINGS_KEYS: (keyof TraverseSettings)[] = ['openaiApiKey', 'elevenLabsApiKey', 'elevenLabsAgentId', 'nodeRuntimePath'];
 
 export function sanitizeSettings(partial: Partial<TraverseSettings>): Partial<TraverseSettings> {
 	const result: Partial<TraverseSettings> = {};

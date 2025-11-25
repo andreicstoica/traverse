@@ -1,6 +1,7 @@
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
+import { getLoadablePath as getSqliteVecPath } from 'sqlite-vec';
 
 const DEFAULT_INDEX_PATH = '.traverse/index.sqlite';
 export function openDatabase(workspaceRoot: string): DatabaseType {
@@ -18,37 +19,26 @@ export function openDatabase(workspaceRoot: string): DatabaseType {
 	db.pragma('journal_mode = WAL');
 	db.pragma('synchronous = NORMAL');
 
-	// Load sqlite-vss extension
 	try {
-		// Manually resolve and load the extension to avoid ES module bundling issues
-		// sqlite-vss uses ES modules which break when bundled, so we load the .dylib/.so directly
-		const sqliteVssPath = require.resolve('sqlite-vss');
-		const sqliteVssDir = path.dirname(sqliteVssPath);
-		const platform = process.platform;
-		const arch = process.arch;
+		const vec0Path = getSqliteVecPath();
+		db.loadExtension(vec0Path);
+		console.error('[SQLiteStore] Successfully loaded sqlite-vec extension from:', vec0Path);
 
-		// Resolve the platform-specific package (pnpm structure: ../sqlite-vss-darwin-arm64/lib/vss0.dylib)
-		const platformPackageName = `sqlite-vss-${platform === 'win32' ? 'windows' : platform}-${arch}`;
-		const extensionDir = path.join(sqliteVssDir, '..', '..', platformPackageName, 'lib');
-		const ext = platform === 'win32' ? 'dll' : platform === 'darwin' ? 'dylib' : 'so';
-
-		// Load vector0 first, then vss0 (vector0 is a dependency of vss0)
-		const vector0Path = path.join(extensionDir, `vector0.${ext}`);
-		const vss0Path = path.join(extensionDir, `vss0.${ext}`);
-
-		if (fs.existsSync(vector0Path) && fs.existsSync(vss0Path)) {
-			db.loadExtension(vector0Path);
-			db.loadExtension(vss0Path);
-		} else {
-			throw new Error(`sqlite-vss extensions not found at ${extensionDir}`);
-		}
+		// Verify vec0 functionality with a very small inline table
+		db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS __vec_test__ USING vec0(id INTEGER, embedding FLOAT[1])`);
+		db.exec(`DROP TABLE IF EXISTS __vec_test__`);
+		console.error('[SQLiteStore] vec0 extension verified as functional');
 	} catch (err) {
-		console.warn('Failed to load sqlite-vss extension:', err);
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`Failed to initialize sqlite-vec extension: ${message}`);
 	}
 
 	ensureSchema(db);
 	return db;
 }
+
+export const VEC_TABLE_NAME = 'embeddings_vec';
+export const EMBEDDING_DIM_META_KEY = 'embedding_dim';
 
 function ensureSchema(db: DatabaseType): void {
 	db.exec(`
@@ -67,6 +57,7 @@ function ensureSchema(db: DatabaseType): void {
 			start_line INT,
 			end_line INT,
 			export INT,
+			layer TEXT,
 			FOREIGN KEY(file) REFERENCES files(path)
 		);
 
@@ -88,13 +79,6 @@ function ensureSchema(db: DatabaseType): void {
 			FOREIGN KEY(symbol_id) REFERENCES symbols(id)
 		);
 
-		CREATE TABLE IF NOT EXISTS embeddings (
-			chunk_id INT PRIMARY KEY,
-			dim INT,
-			vec BLOB,
-			FOREIGN KEY(chunk_id) REFERENCES chunks(id)
-		);
-
 		CREATE TABLE IF NOT EXISTS metadata (
 			key TEXT PRIMARY KEY,
 			value TEXT
@@ -105,8 +89,42 @@ function ensureSchema(db: DatabaseType): void {
 			summary TEXT
 		);
 
+		CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(text);
+
 		CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);
 		CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(src_sym);
 		CREATE INDEX IF NOT EXISTS idx_relations_dst ON relations(dst_sym);
 	`);
+
+	// Migration: Add layer column to existing symbols table
+	try {
+		db.exec(`ALTER TABLE symbols ADD COLUMN layer TEXT;`);
+	} catch (error) {
+		// Column might already exist, ignore error
+	}
+
+	// Migration: Drop old VSS table if it exists (dev mode, safe to drop)
+	try {
+		db.exec(`DROP TABLE IF EXISTS embeddings_vss;`);
+	} catch (error) {
+		// Table might not exist, ignore error
+	}
+
+	try {
+		const storedDim = db
+			.prepare(`SELECT value FROM metadata WHERE key = ?`)
+			.get(EMBEDDING_DIM_META_KEY) as { value: string } | undefined;
+
+		if (storedDim && !Number.isNaN(Number(storedDim.value))) {
+			const dim = Number(storedDim.value);
+			db.exec(`
+				CREATE VIRTUAL TABLE IF NOT EXISTS ${VEC_TABLE_NAME}
+				USING vec0(chunk_id INTEGER, embedding FLOAT[${dim}])
+			`);
+			console.error(`[SQLiteStore] Initialized ${VEC_TABLE_NAME} with dim=${dim}`);
+		}
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`Failed to initialize ${VEC_TABLE_NAME}: ${message}`);
+	}
 }
